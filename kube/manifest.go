@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -209,7 +210,12 @@ func (v FunctionVersion) container(trigger, revision string) map[string]any {
 		envVar("TITAN_TIMEOUT_SECONDS", strconv.Itoa(v.TimeoutSeconds)),
 	)
 	if trigger == "cron" {
-		env = append(env, envVar("TITAN_SCHEDULE", v.Schedule))
+		// The CronJob controller names each run's Job "<cronjob>-<minutes since the epoch of its scheduled time>"; the
+		// adapter reads the scheduled time from it (titan-ops features/ovc-function/design.md#k8s-templates).
+		env = append(env, envVar("TITAN_SCHEDULE", v.Schedule), map[string]any{
+			"name":      "TITAN_JOB_NAME",
+			"valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.labels['batch.kubernetes.io/job-name']"}},
+		})
 	}
 	resources := map[string]any{"memory": mebibytes(v.MemoryMiB), "cpu": v.Cpu}
 	return map[string]any{
@@ -285,8 +291,8 @@ func HttpService(v FunctionVersion) (Object, error) {
 }
 
 // CronJob is template 3: a function with a cron trigger. Each run is a new pod, so a cold start; the adapter in cron
-// mode opens no port, so no readiness probe. TITAN_SCHEDULED_TIME is not set: the adapter takes the minute it starts
-// (titan-ops features/ovc-function/design.md#k8s-templates).
+// mode opens no port, so no readiness probe. TITAN_SCHEDULED_TIME is not set, a template cannot know each run's: the
+// adapter reads it from TITAN_JOB_NAME (titan-ops features/ovc-function/design.md#k8s-templates).
 func CronJob(v FunctionVersion) (Object, error) {
 	if err := v.check(); err != nil {
 		return nil, err
@@ -476,10 +482,11 @@ func isLabelValue(value string) bool {
 }
 
 // VersionSecret is the Secret of one function version, named as its revision, which templates 2 and 3 read with
-// envFrom. Immutable: a running revision never sees a value change, a new value is a new version
-// (titan-ops features/ovc-function/design.md#function-secrets). It holds no data yet, but the revision does not start
-// without it.
-func VersionSecret(v FunctionVersion) (Object, error) {
+// envFrom: values holds the version's environment and its secrets' values, each under its variable's name. Immutable: a
+// running revision never sees a value change, a new value is a new version
+// (titan-ops features/ovc-function/design.md#function-secrets). A version without either still has it: the revision
+// does not start without it.
+func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) {
 	namespace, _, revision, err := v.names()
 	if err != nil {
 		return nil, err
@@ -489,12 +496,25 @@ func VersionSecret(v FunctionVersion) (Object, error) {
 	for key, value := range versionLabels {
 		labels[key] = value
 	}
-	return Object{
+	secret := Object{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata":  map[string]any{"name": revision, "namespace": namespace, "labels": labels},
 		"type":      "Opaque",
 		"immutable": true,
-	}, nil
+	}
+	if len(values) > 0 {
+		data := map[string]any{}
+		for name, value := range values {
+			data[name] = value
+		}
+		secret["stringData"] = data
+	}
+	return secret, nil
+}
+
+// CronJobPath is the API path of a function's CronJob (template 3) in namespace, to delete it.
+func CronJobPath(namespace, function string) string {
+	return "/apis/batch/v1/namespaces/" + url.PathEscape(namespace) + "/cronjobs/" + url.PathEscape(function+"-cron")
 }
 
 // restrictedSecurityContext: user 1000 set here, not left to the image (with runAsNonRoot alone, an image whose user is

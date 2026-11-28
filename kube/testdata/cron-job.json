@@ -53,6 +53,14 @@
                   {
                     "name": "TITAN_SCHEDULE",
                     "value": "*/5 * * * *"
+                  },
+                  {
+                    "name": "TITAN_JOB_NAME",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "metadata.labels['batch.kubernetes.io/job-name']"
+                      }
+                    }
                   }
                 ],
                 "envFrom": [

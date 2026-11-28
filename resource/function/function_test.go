@@ -42,6 +42,7 @@ type fakeCluster struct {
 	goneAfter       int
 	deleted         map[string]int // a deleted Service's reads since
 	applied         []kube.Object
+	applyErr        map[string]error // by kind: the API server refuses that kind
 	deletes         []string
 	listCalls       int
 }
@@ -63,6 +64,9 @@ func (c *fakeCluster) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
 }
 
 func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
+	if err := c.applyErr[object["kind"].(string)]; err != nil {
+		return err
+	}
 	c.applied = append(c.applied, object)
 	metadata := object["metadata"].(map[string]any)
 	spec, _ := object["spec"].(map[string]any)
@@ -219,10 +223,11 @@ func TestDeploy_AppliesTheNamespace_PullsOntoNodesWithoutTheImage_ThenTheSecretA
 		t.Fatalf("pull pod %v", pod)
 	}
 	owner := kube.SystemNamespace + " titan/function-id=" + functionId + ",titan/version-id=" + versionId
-	if strings.Join(cluster.deletes, "|") != "pods "+owner+",titan/pull-attempt!="+requestId+"-2|pods "+owner+",titan/pull-attempt="+requestId+"-2" {
-		t.Fatalf("deletes %v: the other attempts' pull pods before, this one's after", cluster.deletes)
-	}
 	function, revision := names(t, versionId)
+	if strings.Join(cluster.deletes, "|") != "pods "+owner+",titan/pull-attempt!="+requestId+"-2|pods "+owner+",titan/pull-attempt="+requestId+"-2|"+
+		cronJobDelete(function) {
+		t.Fatalf("deletes %v: the other attempts' pull pods before, this one's after, then the CronJob of a version without a schedule", cluster.deletes)
+	}
 	if name := cluster.appliedOf("Secret")[0]["metadata"].(map[string]any)["name"]; name != revision {
 		t.Fatalf("secret %v, want the revision's name", name)
 	}
@@ -412,7 +417,7 @@ func withService(cluster *fakeCluster) *fakeCluster {
 	return cluster
 }
 
-func TestDelete_DeletesTheServiceTheSecretsAndThePullPods_AndEndsDoneOnceTheServiceIsGone(t *testing.T) {
+func TestDelete_DeletesTheServiceTheCronJobTheSecretsAndThePullPods_AndEndsDoneOnceTheServiceIsGone(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := withService(newFakeCluster("a"))
 	cluster.goneAfter = 2
@@ -423,8 +428,8 @@ func TestDelete_DeletesTheServiceTheSecretsAndThePullPods_AndEndsDoneOnceTheServ
 		t.Fatal(err)
 	}
 	function, _ := kube.FunctionName(functionId)
-	want := "delete " + kube.KnativeServicePath(namespace, function) + "|secrets " + namespace + " titan/function-id=" + functionId +
-		"|pods " + kube.SystemNamespace + " titan/function-id=" + functionId
+	want := "delete " + kube.KnativeServicePath(namespace, function) + "|" + cronJobDelete(function) +
+		"|secrets " + namespace + " titan/function-id=" + functionId + "|pods " + kube.SystemNamespace + " titan/function-id=" + functionId
 	if got := strings.Join(cluster.deletes, "|"); got != want {
 		t.Fatalf("deletes %s, want %s", got, want)
 	}
@@ -555,5 +560,184 @@ func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *t
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
 		t.Fatalf("sent %v", sent)
+	}
+}
+
+// cronJobDelete is the delete of the function's CronJob with its Jobs and their pods (the API's default for a CronJob
+// orphans them).
+func cronJobDelete(function string) string {
+	return "delete " + kube.CronJobPath(namespace, function) + "?propagationPolicy=Background"
+}
+
+const secretValuesPath = "/internal/functions/" + functionId + "/versions/" + versionId + "/secret-values"
+
+func withConfig(payload map[string]any, env map[string]any, secrets []any, schedule string) map[string]any {
+	payload["env"], payload["secrets"], payload["schedule"] = env, secrets, schedule
+	return payload
+}
+
+func secretData(t *testing.T, cluster *fakeCluster) map[string]any {
+	t.Helper()
+	secrets := cluster.appliedOf("Secret")
+	if len(secrets) != 1 {
+		t.Fatalf("secrets applied %v", secrets)
+	}
+	data, _ := secrets[0]["stringData"].(map[string]any)
+	return data
+}
+
+func TestDeploy_TheVersionsEnvironmentAndSecretValues_GoIntoItsSecret_AndNoValueIntoTheLog(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond("GET", secretValuesPath, http.StatusOK, `{"values":{"DB_PASSWORD":"s3cr3t-value","OTHER":"not-asked"}}`)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	logger, logs := testsupport.NewLogCapture(t)
+	payload := withConfig(deployPayloadOf(versionId), map[string]any{"LOG_LEVEL": "info"},
+		[]any{map[string]any{"envName": "DB_PASSWORD", "secretId": "7c1f0b6e-2a3d-4e5f-8a9b-0c1d2e3f4a5c", "version": 2}}, "")
+
+	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), logger)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := secretData(t, cluster)
+	if len(data) != 2 || data["LOG_LEVEL"] != "info" || data["DB_PASSWORD"] != "s3cr3t-value" {
+		t.Fatalf("secret data %v: the environment and the asked secrets, nothing else", data)
+	}
+	if asks := cp.RequestsTo("GET " + secretValuesPath); len(asks) != 1 {
+		t.Fatalf("asks %v", cp.Requests())
+	}
+	for _, record := range logs.All() {
+		if line, _ := json.Marshal(record); strings.Contains(string(line), "s3cr3t-value") {
+			t.Fatalf("a secret value in the log: %s", line)
+		}
+	}
+	if ends := cp.RequestsTo("PATCH " + requestPath); len(ends) != 1 || !strings.Contains(ends[0].Body, `"Done"`) {
+		t.Fatalf("request ends %v", cp.Requests())
+	}
+}
+
+func TestDeploy_AVersionWithoutSecrets_AsksTheControlPlaneForNoValue(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	payload := withConfig(deployPayloadOf(versionId), map[string]any{"LOG_LEVEL": "info"}, nil, "")
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if asks := cp.RequestsTo("GET /internal/functions/"); len(asks) != 0 {
+		t.Fatalf("asks %v", asks)
+	}
+	if data := secretData(t, cluster); len(data) != 1 || data["LOG_LEVEL"] != "info" {
+		t.Fatalf("secret data %v", data)
+	}
+}
+
+// The control plane answers what the version points at; an answer without a variable's value cannot deploy the
+// version, and another lease would read the same answer.
+func TestDeploy_AnAnswerWithoutAVariablesValue_FailsForGood_NamingTheVariable_AndAppliesNoSecret(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond("GET", secretValuesPath, http.StatusOK, `{"values":{"OTHER":"s3cr3t-value"}}`)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	payload := withConfig(deployPayloadOf(versionId), nil,
+		[]any{map[string]any{"envName": "DB_PASSWORD", "secretId": "7c1f0b6e-2a3d-4e5f-8a9b-0c1d2e3f4a5c", "version": 2}}, "")
+
+	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
+
+	var permanent interface{ Permanent() bool }
+	if err == nil || !errors.As(err, &permanent) || !permanent.Permanent() || !strings.Contains(err.Error(), "DB_PASSWORD") ||
+		strings.Contains(err.Error(), "s3cr3t-value") {
+		t.Fatalf("err %v", err)
+	}
+	if len(cluster.appliedOf("Secret")) != 0 || len(cluster.appliedOf("Service")) != 0 {
+		t.Fatalf("applied %s", cluster.appliedKinds())
+	}
+}
+
+// The API server's answer can quote the object; a Secret's carries values, so the error keeps the status, not the body.
+func TestDeploy_ASecretTheApiServerRefuses_FailsWithoutItsAnswer_AndGiveUpSaysTheServerRefused(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond("GET", secretValuesPath, http.StatusOK, `{"values":{"DB_PASSWORD":"s3cr3t-value"}}`)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	cluster.applyErr = map[string]error{"Secret": &kube.HTTPError{Method: "PATCH", Path: "/api/v1/namespaces/x/secrets/y", StatusCode: 422,
+		Body: `{"message":"Secret is invalid: stringData[DB_PASSWORD]: s3cr3t-value"}`}}
+	payload := withConfig(deployPayloadOf(versionId), nil,
+		[]any{map[string]any{"envName": "DB_PASSWORD", "secretId": "7c1f0b6e-2a3d-4e5f-8a9b-0c1d2e3f4a5c", "version": 2}}, "")
+	work := leased("function.deploy", payload, 5)
+
+	err := deploy(cp, cluster).Run(bounded(t), work, testsupport.DiscardLogger())
+
+	var refused *kube.HTTPError
+	if err == nil || strings.Contains(err.Error(), "s3cr3t-value") || !errors.As(err, &refused) || !refused.Permanent() {
+		t.Fatalf("err %v", err)
+	}
+	if err := deploy(cp, cluster).GiveUp(bounded(t), work, err, testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	ends := cp.RequestsTo("PATCH " + requestPath)
+	if len(ends) != 1 || strings.Contains(ends[0].Body, "s3cr3t-value") || !strings.Contains(ends[0].Body, reasonRefused) {
+		t.Fatalf("request ends %v", ends)
+	}
+}
+
+func TestDeploy_AVersionWithASchedule_AppliesItsCronJob_OnceTheRevisionIsReady(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if got := cluster.appliedKinds(); !strings.HasSuffix(got, "Secret Service CronJob") {
+		t.Fatalf("applied %s: the CronJob after the Service", got)
+	}
+	cron := cluster.appliedOf("CronJob")[0]
+	if cron["spec"].(map[string]any)["schedule"] != "*/5 * * * *" {
+		t.Fatalf("cron %v", cron)
+	}
+	for _, removal := range cluster.deletes {
+		if strings.HasPrefix(removal, "delete ") {
+			t.Fatalf("deletes %v: nothing to delete when the version has a schedule", cluster.deletes)
+		}
+	}
+}
+
+func TestDeploy_ARevisionThatIsNotReady_AppliesNoCronJob(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	cluster.revisionOnApply = kube.RevisionState{Exists: true, Ready: "False", Reason: "ExitCode1", Message: "boom"}
+	payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err == nil {
+		t.Fatal("a revision Knative says is not ready fails the deploy")
+	}
+	if len(cluster.appliedOf("CronJob")) != 0 {
+		t.Fatalf("applied %s", cluster.appliedKinds())
+	}
+}
+
+func TestDeploy_ASecretEntryWithoutItsVariableSecretOrVersion_OrAVariableInBoth_FailsForGood_AndTouchesNothing(t *testing.T) {
+	secret := func(envName, secretId string, version int) []any {
+		return []any{map[string]any{"envName": envName, "secretId": secretId, "version": version}}
+	}
+	for name, payload := range map[string]map[string]any{
+		"no variable": withConfig(deployPayloadOf(versionId), nil, secret("", "s", 1), ""),
+		"no secret":   withConfig(deployPayloadOf(versionId), nil, secret("DB", "", 1), ""),
+		"no version":  withConfig(deployPayloadOf(versionId), nil, secret("DB", "s", 0), ""),
+		"in both":     withConfig(deployPayloadOf(versionId), map[string]any{"DB": "x"}, secret("DB", "s", 1), ""),
+		"bad cron":    withConfig(deployPayloadOf(versionId), nil, nil, "* * *"),
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
+		var bad badCommandError
+		if !errors.As(err, &bad) || len(cluster.applied) != 0 || len(cp.Requests()) != 0 {
+			t.Errorf("%s: err %v, applied %s, requests %v", name, err, cluster.appliedKinds(), cp.Requests())
+		}
 	}
 }
