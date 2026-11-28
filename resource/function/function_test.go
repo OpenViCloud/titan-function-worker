@@ -563,8 +563,7 @@ func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *t
 	}
 }
 
-// cronJobDelete is the delete of the function's CronJob with its Jobs and their pods (the API's default for a CronJob
-// orphans them).
+// cronJobDelete is the delete of the function's CronJob with its Jobs and their pods, in the background.
 func cronJobDelete(function string) string {
 	return "delete " + kube.CronJobPath(namespace, function) + "?propagationPolicy=Background"
 }

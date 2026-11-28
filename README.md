@@ -14,7 +14,7 @@ What it runs today:
 | Kind | What the worker does |
 |---|---|
 | `function-runtime.sync` | Pulls one runtime image of [OpenViCloud/titan-function-runtimes](https://github.com/OpenViCloud/titan-function-runtimes), pinned by digest, onto every Ready node: a short pod per node that lacks it, pinned to the node and run in the `kata-fc` RuntimeClass (so the layers land on devmapper, where a function image built on them finds them); once each node's kubelet reports the image (`node.status.images`), the pods go and the request ends `Done`. No pod stays to hold the image |
-| `function.deploy` | Makes one version of an HTTP function the one it serves: applies the tenant's namespace (template 1), pulls the function image onto every Ready node the same way (its pull pods run `/titan-pull-only`, a path no image has, so the customer's code never starts in the system namespace), applies the version's immutable Secret (its environment variables, and the values of its secrets, which it reads from the control plane's `GET /internal/functions/{functionId}/versions/{versionId}/secret-values` only when the version has secrets) and its Knative Service (template 2); once the version's revision is Ready and the one the Service serves, applies its CronJob (template 3) when the version has a schedule, or deletes the function's CronJob when it has none, and ends `Done` with the Service's name `fn<26>`. Deploying an older version applies that version's templates again |
+| `function.deploy` | Makes one version of a function the one it serves: applies the tenant's namespace (template 1), pulls the function image onto every Ready node the same way (its pull pods run `/titan-pull-only`, a path no image has, so the customer's code never starts in the system namespace), applies the version's immutable Secret (its environment variables, and the values of its secrets, which it reads from the control plane's `GET /internal/functions/{functionId}/versions/{versionId}/secret-values` only when the version has secrets) and its Knative Service (template 2); once the version's revision is Ready and the one the Service serves, applies its CronJob (template 3) when the version has a schedule, or deletes the function's CronJob when it has none, and ends `Done` with the Service's name `fn<26>`. Deploying an older version applies that version's templates again |
 | `function.delete` | Deletes the function's Knative Service, its CronJob with its runs, its versions' Secrets and any pull pod of it, and ends `Done` once the Service is gone; the tenant's namespace stays |
 
 A reconciler reads the cluster every `RECONCILE_INTERVAL` and reports, for each runtime the control plane knows in the
@@ -24,7 +24,8 @@ its tenant's namespace, only when that differs from what the control plane recor
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
 LimitRange and ServiceAccount; a function with an HTTP trigger as a Knative Service; a function with a cron trigger as
-a CronJob, whose runs read their scheduled time from `TITAN_JOB_NAME`, the name of the run's Job. `function.deploy` uses
+a CronJob, whose runs get `TITAN_JOB_NAME`, the name of the run's Job, from which an adapter that reads it takes the
+scheduled time (an older runtime image ignores it and takes the minute it starts). `function.deploy` uses
 the three. `kube/testdata/*.json` is what they make, with the pull pods and a version's Secret.
 
 ## Run
@@ -32,8 +33,8 @@ the three. `kube/testdata/*.json` is what they make, with the pull pods and a ve
 The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes; get, create, patch,
 delete and delete as a collection the pods of the `titan-function-system` namespace; create and patch namespaces and,
 in them, the objects of template 1; create, patch and delete as a collection Secrets; get, create, patch and delete
-Knative Services; get Knative Revisions; and create, patch and delete CronJobs. It reaches the API server through the pod's own ServiceAccount
-(`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
+Knative Services; get Knative Revisions; and create, patch and delete CronJobs. It reaches the API server through the
+pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 
 | Variable | Default | |
 |---|---|---|

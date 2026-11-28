@@ -20,8 +20,9 @@ type deletePayload struct {
 }
 
 // Delete takes a function off the cluster: its Knative Service (Knative removes the revisions with it), its CronJob
-// with its runs, every version's Secret and any pull pod of its versions, then Done once the Service is gone. The tenant's namespace stays:
-// the tenant's other functions live in it (titan-ops features/ovc-function/design.md#function-lifecycle).
+// with its runs, every version's Secret and any pull pod of its versions, then Done once the Service is gone. The
+// tenant's namespace stays: the tenant's other functions live in it
+// (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Delete struct {
 	cp        *controlplane.Client
 	cluster   Cluster

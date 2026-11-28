@@ -284,8 +284,8 @@ func withoutAnswer(err error) error {
 	return &kube.HTTPError{Method: refused.Method, Path: refused.Path, StatusCode: refused.StatusCode, Body: "(answer not kept: it may quote the Secret)"}
 }
 
-// cronJobDeletePath deletes a function's CronJob with its Jobs and their pods: the API's default for a CronJob orphans
-// them.
+// cronJobDeletePath deletes a function's CronJob with its Jobs and their pods, in the background: the policy is stated
+// rather than left to the API server's default.
 func cronJobDeletePath(namespace, function string) string {
 	return kube.CronJobPath(namespace, function) + "?propagationPolicy=Background"
 }

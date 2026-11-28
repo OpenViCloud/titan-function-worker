@@ -291,8 +291,9 @@ func HttpService(v FunctionVersion) (Object, error) {
 }
 
 // CronJob is template 3: a function with a cron trigger. Each run is a new pod, so a cold start; the adapter in cron
-// mode opens no port, so no readiness probe. TITAN_SCHEDULED_TIME is not set, a template cannot know each run's: the
-// adapter reads it from TITAN_JOB_NAME (titan-ops features/ovc-function/design.md#k8s-templates).
+// mode opens no port, so no readiness probe. TITAN_SCHEDULED_TIME is not set, a template cannot know each run's: an
+// adapter that reads TITAN_JOB_NAME takes it from the Job's name, an older runtime image ignores the variable and takes
+// the minute it starts (titan-ops features/ovc-function/design.md#k8s-templates).
 func CronJob(v FunctionVersion) (Object, error) {
 	if err := v.check(); err != nil {
 		return nil, err
