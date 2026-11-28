@@ -19,9 +19,10 @@ type deletePayload struct {
 	TenantId   string `json:"tenantId"`
 }
 
-// Delete takes a function off the cluster: its Knative Service (Knative removes the revisions with it), every
-// version's Secret and any pull pod of its versions, then Done once the Service is gone. The tenant's namespace stays:
-// the tenant's other functions live in it (titan-ops features/ovc-function/design.md#function-lifecycle).
+// Delete takes a function off the cluster: its Knative Service (Knative removes the revisions with it), its CronJob
+// with its runs, every version's Secret and any pull pod of its versions, then Done once the Service is gone. The
+// tenant's namespace stays: the tenant's other functions live in it
+// (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Delete struct {
 	cp        *controlplane.Client
 	cluster   Cluster
@@ -60,6 +61,9 @@ func (d *Delete) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	ofTheFunction := kube.LabelFunctionId + "=" + payload.FunctionId
 	if err := d.cluster.Delete(ctx, kube.KnativeServicePath(namespace, function)); err != nil {
 		return fmt.Errorf("delete the Knative Service %s: %w", function, err)
+	}
+	if err := d.cluster.Delete(ctx, cronJobDeletePath(namespace, function)); err != nil {
+		return fmt.Errorf("delete the function's CronJob: %w", err)
 	}
 	if err := d.cluster.DeleteSecrets(ctx, namespace, ofTheFunction); err != nil {
 		return fmt.Errorf("delete the versions' Secrets: %w", err)

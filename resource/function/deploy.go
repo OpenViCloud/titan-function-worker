@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"time"
 
 	"github.com/OpenViCloud/titan-function-worker/controlplane"
@@ -68,7 +69,35 @@ type deployPayload struct {
 		DefaultCpu       string `json:"defaultCpu"`
 		MaxCpu           string `json:"maxCpu"`
 	} `json:"containerLimits"`
+	// The version's configuration; absent from a payload of a control plane that sends none: no variable, no secret,
+	// no schedule (titan-ops architecture/provider-and-worker.md#contract-changes).
+	Env      map[string]string `json:"env"`
+	Secrets  []secretRef       `json:"secrets"`
+	Schedule string            `json:"schedule"`
 }
+
+// secretRef names the variable a secret's version goes into; the payload never carries the value
+// (titan-ops features/ovc-function/design.md#function-secrets).
+type secretRef struct {
+	EnvName  string `json:"envName"`
+	SecretId string `json:"secretId"`
+	Version  int    `json:"version"`
+}
+
+// secretValues is the body of GET /internal/functions/{functionId}/versions/{versionId}/secret-values: each secret's
+// value under its variable's name.
+type secretValues struct {
+	Values map[string]string `json:"values"`
+}
+
+// missingValueError: the control plane's answer has no value for a variable the version points at. Another lease reads
+// the same answer, so it is permanent; it names the variable, never a value.
+type missingValueError struct{ envName string }
+
+func (e missingValueError) Error() string {
+	return fmt.Sprintf("the control plane's secret values have none for %s", e.envName)
+}
+func (e missingValueError) Permanent() bool { return true }
 
 // deployPlan is everything a deploy writes, made from the payload before it touches the cluster.
 type deployPlan struct {
@@ -77,14 +106,16 @@ type deployPlan struct {
 	function  string // the Knative Service, "fn<26>"
 	revision  string // the version's revision, "fn<26>-<26>"
 	tenant    []kube.Object
-	secret    kube.Object
+	version   kube.FunctionVersion
 	service   kube.Object
+	cron      kube.Object // template 3, when the version has a schedule
 }
 
 // Deploy makes a version the one the function's Knative Service serves: the tenant's namespace, the function image on
-// every Ready node, the version's Secret, then template 2, and Done once its revision is Ready and the Service's
-// latest ready revision. Deploying an older version applies that version's template again: Knative goes back to its
-// revision (titan-ops features/ovc-function/design.md#function-lifecycle).
+// every Ready node, the version's Secret with its environment and secret values, then template 2; once its revision is
+// Ready and the Service's latest ready revision, the version's CronJob (template 3) when it has a schedule, or no
+// CronJob when it has none, then Done. Deploying an older version applies that version's templates again: Knative goes
+// back to its revision (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
 	cp        *controlplane.Client
 	cluster   Cluster
@@ -119,11 +150,21 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 		limits.DefaultMemoryMiB <= 0 || limits.MaxMemoryMiB <= 0 || limits.DefaultCpu == "" || limits.MaxCpu == "" {
 		return plan, badCommand(errors.New("function.deploy without its memory, CPU, timeout, instances, concurrency, tenant quota or container limits"))
 	}
+	for _, ref := range payload.Secrets {
+		if ref.EnvName == "" || ref.SecretId == "" || ref.Version <= 0 {
+			return plan, badCommand(errors.New("function.deploy with a secret without its variable, secret id or version"))
+		}
+		if _, inBoth := payload.Env[ref.EnvName]; inBoth {
+			return plan, badCommand(fmt.Errorf("function.deploy sets %s both as a variable and as a secret", ref.EnvName))
+		}
+	}
 	version := kube.FunctionVersion{
 		TenantId: payload.TenantId, FunctionId: payload.FunctionId, VersionId: payload.VersionId,
 		Image: payload.Image, Handler: payload.Handler, MemoryMiB: payload.MemoryMiB, Cpu: payload.Cpu,
 		TimeoutSeconds: payload.TimeoutSeconds, MaxInstances: payload.MaxInstances, Concurrency: payload.Concurrency,
+		Schedule: payload.Schedule,
 	}
+	plan.version = version
 	var err error
 	if plan.namespace, err = kube.NamespaceOf(payload.TenantId); err != nil {
 		return plan, badCommand(err)
@@ -141,11 +182,13 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 	if err != nil {
 		return plan, badCommand(err)
 	}
-	if plan.secret, err = kube.VersionSecret(version); err != nil {
-		return plan, badCommand(err)
-	}
 	if plan.service, err = kube.HttpService(version); err != nil {
 		return plan, badCommand(err)
+	}
+	if payload.Schedule != "" {
+		if plan.cron, err = kube.CronJob(version); err != nil {
+			return plan, badCommand(err)
+		}
 	}
 	return plan, nil
 }
@@ -177,8 +220,16 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	if err := runtime.PullOntoEveryNode(ctx, d.cluster, versionPull(plan.payload, leased.Attempt), d.pollEvery, logger); err != nil {
 		return err
 	}
-	if err := d.cluster.Apply(ctx, plan.secret); err != nil {
-		return fmt.Errorf("apply the version's Secret: %w", err)
+	values, err := d.values(ctx, plan.payload)
+	if err != nil {
+		return err
+	}
+	secret, err := kube.VersionSecret(plan.version, values)
+	if err != nil {
+		return badCommand(err)
+	}
+	if err := d.cluster.Apply(ctx, secret); err != nil {
+		return fmt.Errorf("apply the version's Secret: %w", withoutAnswer(err))
 	}
 	if err := d.cluster.Apply(ctx, plan.service); err != nil {
 		return fmt.Errorf("apply the function's Knative Service: %w", err)
@@ -187,7 +238,56 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	if err := d.waitReady(ctx, plan); err != nil {
 		return err
 	}
+	// After the revision is Ready: a deploy that fails leaves the schedule of the version before it.
+	if plan.cron != nil {
+		if err := d.cluster.Apply(ctx, plan.cron); err != nil {
+			return fmt.Errorf("apply the function's CronJob: %w", err)
+		}
+	} else if err := d.cluster.Delete(ctx, cronJobDeletePath(plan.namespace, plan.function)); err != nil {
+		return fmt.Errorf("delete the function's CronJob: %w", err)
+	}
 	return endRequest(ctx, d.cp, plan.payload.FunctionId, plan.payload.RequestId, done(plan.function))
+}
+
+// values is the version's Secret data: its environment, and each secret's value as the control plane decrypts it for
+// this version. A version without secrets asks for none.
+func (d *Deploy) values(ctx context.Context, payload deployPayload) (map[string]string, error) {
+	values := map[string]string{}
+	for name, value := range payload.Env {
+		values[name] = value
+	}
+	if len(payload.Secrets) == 0 {
+		return values, nil
+	}
+	var answer secretValues
+	path := functionPath(payload.FunctionId) + "/versions/" + url.PathEscape(payload.VersionId) + "/secret-values"
+	if err := d.cp.GetJSON(ctx, path, &answer); err != nil {
+		return nil, fmt.Errorf("read the version's secret values: %w", err)
+	}
+	for _, ref := range payload.Secrets {
+		value, has := answer.Values[ref.EnvName]
+		if !has {
+			return nil, missingValueError{envName: ref.EnvName}
+		}
+		values[ref.EnvName] = value
+	}
+	return values, nil
+}
+
+// withoutAnswer keeps an API server refusal's status, which decides retry and the give-up's reason, and drops its body:
+// the answer to a Secret can quote the object, values and all.
+func withoutAnswer(err error) error {
+	var refused *kube.HTTPError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	return &kube.HTTPError{Method: refused.Method, Path: refused.Path, StatusCode: refused.StatusCode, Body: "(answer not kept: it may quote the Secret)"}
+}
+
+// cronJobDeletePath deletes a function's CronJob with its Jobs and their pods, in the background: the policy is stated
+// rather than left to the API server's default.
+func cronJobDeletePath(namespace, function string) string {
+	return kube.CronJobPath(namespace, function) + "?propagationPolicy=Background"
 }
 
 // waitReady waits for the version's revision to be Ready and the Service's latest ready revision: until then the

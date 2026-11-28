@@ -65,7 +65,12 @@ func envOf(t *testing.T, container any) map[string]string {
 	t.Helper()
 	env := map[string]string{}
 	for _, entry := range at(t, container, "env").([]any) {
-		env[entry.(map[string]any)["name"].(string)] = entry.(map[string]any)["value"].(string)
+		variable := entry.(map[string]any)
+		if value, has := variable["value"].(string); has {
+			env[variable["name"].(string)] = value
+		} else {
+			env[variable["name"].(string)] = "fieldRef:" + at(t, variable, "valueFrom", "fieldRef", "fieldPath").(string)
+		}
 	}
 	return env
 }
@@ -192,7 +197,10 @@ func TestCronJob_IsTemplate3(t *testing.T) {
 		t.Fatalf("the cron container reads the version's Secret like the HTTP one: %v", container)
 	}
 	if _, has := env["TITAN_SCHEDULED_TIME"]; has {
-		t.Fatal("the adapter takes the minute it starts until it reads the Job's label")
+		t.Fatal("a template cannot know each run's scheduled time; the adapter reads it from the Job's name")
+	}
+	if env["TITAN_JOB_NAME"] != "fieldRef:metadata.labels['batch.kubernetes.io/job-name']" {
+		t.Fatalf("the run's Job name comes from the pod's label: %v", env)
 	}
 	if _, has := container.(map[string]any)["readinessProbe"]; has {
 		t.Fatal("the adapter in cron mode opens no port")
@@ -316,7 +324,7 @@ func TestPull_AnOwnerOrAttemptThatIsNotALabelValue_IsRefused(t *testing.T) {
 }
 
 func TestVersionSecret_IsImmutable_NamedAsTheRevision_InTheTenantsNamespace(t *testing.T) {
-	secret, err := VersionSecret(sampleVersion())
+	secret, err := VersionSecret(sampleVersion(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,10 +335,32 @@ func TestVersionSecret_IsImmutable_NamedAsTheRevision_InTheTenantsNamespace(t *t
 		secret["immutable"] != true || secret["type"] != "Opaque" || at(t, secret, "metadata", "labels", LabelVersionId) != versionId {
 		t.Fatalf("secret %v", secret)
 	}
-	if _, has := secret["data"]; has {
-		t.Fatal("no environment or secret value yet")
+	if _, has := secret["stringData"]; has {
+		t.Fatal("a version without environment or secret has no data")
 	}
 	if path, err := PathOf(secret); err != nil || path != "/api/v1/namespaces/t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90/secrets/"+revision {
 		t.Fatalf("path %q %v", path, err)
+	}
+}
+
+func TestVersionSecret_HoldsTheVersionsVariables_AsStringData(t *testing.T) {
+	secret, err := VersionSecret(sampleVersion(), map[string]string{"LOG_LEVEL": "info", "DB_PASSWORD": "s3cr3t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "version-secret-values", secret)
+
+	if at(t, secret, "stringData", "LOG_LEVEL") != "info" || at(t, secret, "stringData", "DB_PASSWORD") != "s3cr3t" ||
+		secret["immutable"] != true {
+		t.Fatalf("secret %v", secret)
+	}
+}
+
+func TestCronJobPath_IsTheFunctionsCronJob(t *testing.T) {
+	function, _ := FunctionName(functionId)
+	cron, _ := CronJob(sampleVersion())
+	path, err := PathOf(cron)
+	if err != nil || CronJobPath("t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90", function) != path {
+		t.Fatalf("CronJobPath %q, the template's path %q %v", CronJobPath("t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90", function), path, err)
 	}
 }
