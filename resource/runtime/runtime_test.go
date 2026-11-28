@@ -215,10 +215,12 @@ func TestSync_APullPodThatCannotBeRead_FailsTheLease_Retryable(t *testing.T) {
 	cluster := newFakeCluster("a")
 	cluster.stuck["a"] = kube.PodState{Exists: true, Phase: "Pending"}
 	cluster.podErr = &kube.HTTPError{StatusCode: 503}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(context.Background(), leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+	err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
 
-	if err == nil || !command.IsRetryable(err) || len(cp.Requests()) != 0 {
+	if err == nil || !command.IsRetryable(err) || errors.Is(err, context.DeadlineExceeded) || len(cp.Requests()) != 0 {
 		t.Fatalf("err %v, requests %v", err, cp.Requests())
 	}
 }

@@ -83,7 +83,7 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 		return err
 	}
 	selector := kube.LabelRuntimeId + "=" + payload.RuntimeId
-	// Pods an earlier attempt left go first: no name repeats, so nothing else removes them before their deadline.
+	// Pods an earlier attempt left go first: no name repeats, so nothing else deletes them.
 	if err := s.cluster.DeletePods(ctx, kube.SystemNamespace, selector); err != nil {
 		return fmt.Errorf("delete the pull pods of earlier attempts: %w", err)
 	}

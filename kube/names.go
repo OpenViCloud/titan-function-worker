@@ -92,7 +92,8 @@ func PullPodName(runtimeId, node, request string, round int) (string, error) {
 
 // IsPinned says whether image is a registry, a repository and a digest and nothing else,
 // "<registry>/<repository>@sha256:<64 hex>": the form the kubelet reports in node.status.images. A tag beside the
-// digest, or a name without its registry (the kubelet reports docker.io/library/<name>), would never match that report.
+// digest, or a name the kubelet writes otherwise (Docker Hub's short forms: "python", "docker.io/python",
+// "index.docker.io/…" are all reported as docker.io/library/python), would never match that report.
 func IsPinned(image string) bool {
 	repository, digest, found := strings.Cut(image, "@sha256:")
 	if !found || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
@@ -101,6 +102,9 @@ func IsPinned(image string) bool {
 	segments := strings.Split(repository, "/")
 	registry := segments[0]
 	if len(segments) < 2 || !(strings.ContainsAny(registry, ".:") || registry == "localhost") {
+		return false
+	}
+	if registry == "index.docker.io" || (registry == "docker.io" && len(segments) < 3) {
 		return false
 	}
 	for _, segment := range segments[1:] {

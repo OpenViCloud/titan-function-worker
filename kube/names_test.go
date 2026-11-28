@@ -68,6 +68,9 @@ func TestIsPinned_IsARepositoryAndADigest_WithNoTag(t *testing.T) {
 		"ghcr.io/x/go:latest":                                     false,
 		digest:                                                    false,
 		"python" + digest:                                         false, // the kubelet reports docker.io/library/python
+		"docker.io/python" + digest:                               false,
+		"index.docker.io/library/python" + digest:                 false,
+		"docker.io/library/python" + digest:                       true,
 		"ghcr.io/" + digest:                                       false,
 		"localhost:5000" + digest:                                 false,
 		"ghcr.io/x/go@sha256:" + strings.Repeat("AB", 32):         false,
