@@ -22,8 +22,8 @@ type Leased struct {
 	LeaseUntil  string          `json:"leaseUntil"` // unread; kept as text so a format change cannot break leasing
 }
 
-// Handler runs one kind. Run must be safe to repeat from the start: a lease that ran out lets a second run overlap, in
-// this process or in another one.
+// Handler runs one kind. Run must be safe to repeat from the start: a lease that ran out lets a run in another process
+// overlap, and an earlier run's writes may still be on the cluster.
 type Handler interface {
 	// Run does the provider work and sends the success callback.
 	Run(ctx context.Context, leased Leased, logger *slog.Logger) error

@@ -150,6 +150,26 @@ func TestReadyNodes_AreTheReadyOnes_WithEveryNameOfEveryImage(t *testing.T) {
 	}
 }
 
+func TestPod_ReadsThePhaseAndWhetherTheImageWasPulled_AndAPodNotThereIsNoError(t *testing.T) {
+	pulled, requests := apiServer(t, http.StatusOK, `{"status":{"phase":"Failed","containerStatuses":[{"imageID":"ghcr.io/x/go@sha256:aa"}]}}`)
+	state, err := pulled.Pod(context.Background(), "titan-function-system", "p")
+	if err != nil || state != (PodState{Exists: true, Phase: "Failed", ImagePulled: true}) || (*requests)[0].path != "/api/v1/namespaces/titan-function-system/pods/p" {
+		t.Fatalf("%+v %v %v", state, err, *requests)
+	}
+	pending, _ := apiServer(t, http.StatusOK, `{"status":{"phase":"Pending","containerStatuses":[{"imageID":""}]}}`)
+	if state, err := pending.Pod(context.Background(), "n", "p"); err != nil || state != (PodState{Exists: true, Phase: "Pending"}) {
+		t.Fatalf("%+v %v", state, err)
+	}
+	gone, _ := apiServer(t, http.StatusNotFound, `{}`)
+	if state, err := gone.Pod(context.Background(), "n", "p"); err != nil || state.Exists {
+		t.Fatalf("%+v %v", state, err)
+	}
+	broken, _ := apiServer(t, http.StatusInternalServerError, `{}`)
+	if _, err := broken.Pod(context.Background(), "n", "p"); err == nil {
+		t.Fatal("a 500 is an error")
+	}
+}
+
 func TestInCluster_OutsideACluster_SaysWhy(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	if _, err := InCluster(); err == nil || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {

@@ -27,6 +27,8 @@ const (
 type fakeCluster struct {
 	nodes     []kube.Node
 	refuses   map[string]bool          // a node whose pull pod fails without the image
+	stuck     map[string]kube.PodState // a node whose pull pod stays in this state and pulls nothing
+	podErr    error
 	pods      map[string]kube.PodState // by name
 	applied   []kube.Object
 	deletes   []string
@@ -36,7 +38,7 @@ type fakeCluster struct {
 }
 
 func newFakeCluster(names ...string) *fakeCluster {
-	cluster := &fakeCluster{refuses: map[string]bool{}, pods: map[string]kube.PodState{}}
+	cluster := &fakeCluster{refuses: map[string]bool{}, stuck: map[string]kube.PodState{}, pods: map[string]kube.PodState{}}
 	for _, name := range names {
 		cluster.nodes = append(cluster.nodes, kube.Node{Name: name, Images: map[string]bool{}})
 	}
@@ -57,6 +59,10 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 	spec := object["spec"].(map[string]any)
 	node := spec["nodeName"].(string)
 	image := spec["containers"].([]any)[0].(map[string]any)["image"].(string)
+	if state, isStuck := c.stuck[node]; isStuck {
+		c.pods[name] = state
+		return nil
+	}
 	for _, n := range c.nodes {
 		if n.Name == node && !c.refuses[node] {
 			n.Images[image] = true
@@ -67,7 +73,7 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 }
 
 func (c *fakeCluster) Pod(ctx context.Context, namespace, name string) (kube.PodState, error) {
-	return c.pods[name], nil
+	return c.pods[name], c.podErr
 }
 
 func (c *fakeCluster) DeletePods(ctx context.Context, namespace, labelSelector string) error {
@@ -182,6 +188,39 @@ func (l *lateKubelet) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
 		return []kube.Node{{Name: "a", Images: map[string]bool{}}}, nil
 	}
 	return l.fakeCluster.ReadyNodes(ctx)
+}
+
+func TestSync_APullPodStillPendingOrRunning_IsLeftToFinish_AndAPodThatIsGoneIsReplaced(t *testing.T) {
+	for state, wantPods := range map[kube.PodState]int{
+		{Exists: true, Phase: "Pending"}: 1,
+		{Exists: true, Phase: "Running"}: 1,
+		{}:                               maxPullRounds,
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		cluster.stuck["a"] = state
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+
+		err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+		cancel()
+
+		if err == nil || !command.IsRetryable(err) || len(cluster.applied) != wantPods {
+			t.Errorf("%+v: err %v, %d pods, want %d", state, err, len(cluster.applied), wantPods)
+		}
+	}
+}
+
+func TestSync_APullPodThatCannotBeRead_FailsTheLease_Retryable(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.stuck["a"] = kube.PodState{Exists: true, Phase: "Pending"}
+	cluster.podErr = &kube.HTTPError{StatusCode: 503}
+
+	err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(context.Background(), leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
 }
 
 func TestSync_EachRequestAndAttempt_NamesItsPodsAfresh(t *testing.T) {

@@ -74,8 +74,8 @@ func isFunctionKind(kind string) bool {
 }
 
 // A route with no kind yet is allowed: the worker ships a new kind before the control plane enqueues it
-// (titan-ops architecture/provider-and-worker.md#contract-changes). The control plane's CI job worker-kinds is where
-// this test runs against this repository's main with the control plane's own kinds.
+// (titan-ops architecture/provider-and-worker.md#contract-changes). The control plane change that adds the first
+// function kind also makes its CI job worker-kinds run this test against this repository's main with its own kinds.
 func TestRoutes_CoverTheFunctionKinds(t *testing.T) {
 	routes := routes(nil, nil, "")
 

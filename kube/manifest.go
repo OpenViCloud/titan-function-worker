@@ -349,10 +349,11 @@ func PullPod(runtimeId, image, node, request string, round int) (Object, error) 
 			"labels": map[string]any{LabelRuntimeId: runtimeId, LabelManagedBy: FieldManager},
 		},
 		"spec": map[string]any{
-			"nodeName":              node,
-			"runtimeClassName":      RuntimeClass,
-			"restartPolicy":         "Never",
-			"activeDeadlineSeconds": 600,
+			"nodeName":         node,
+			"runtimeClassName": RuntimeClass,
+			"restartPolicy":    "Never",
+			// Three rounds of it fit in one lease of a sync (15 min): a pull refused for good ends the pod here.
+			"activeDeadlineSeconds": 240,
 			// Nothing in the pod has work to finish: its microVM goes at once rather than after the default 30 s.
 			"terminationGracePeriodSeconds": 1,
 			"enableServiceLinks":            false,

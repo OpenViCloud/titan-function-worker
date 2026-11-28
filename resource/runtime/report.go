@@ -12,7 +12,7 @@ import (
 // The fixed reasons of a give-up, one per cause an operator acts on differently; the raw error goes to the detail.
 const (
 	reasonNotPulled  = "The runtime image could not be pulled onto every node of the cluster."
-	reasonRefused    = "The cluster's API server refused the worker."
+	reasonRefused    = "The cluster's API server refused a request of the worker."
 	reasonBadCommand = "The sync command is not one this worker can run."
 )
 

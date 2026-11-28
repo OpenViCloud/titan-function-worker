@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	// A pull of a runtime image onto every node, its pod's own deadline included: the pod ends at 600 s.
+	// A pull of a runtime image onto every node: up to three pull pods per node, each ending at its 240 s deadline.
 	runtimeSyncTimeout = 15 * time.Minute
 	// How often a sync reads the nodes' images while the pull pods run.
 	runtimeSyncPollEvery = 2 * time.Second

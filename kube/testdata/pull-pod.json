@@ -10,7 +10,7 @@
     "namespace": "titan-function-system"
   },
   "spec": {
-    "activeDeadlineSeconds": 600,
+    "activeDeadlineSeconds": 240,
     "automountServiceAccountToken": false,
     "containers": [
       {

@@ -90,13 +90,23 @@ func PullPodName(runtimeId, node, request string, round int) (string, error) {
 	return fmt.Sprintf("pull-%s-%08x", encoded, hash.Sum32()), nil
 }
 
-// IsPinned says whether image is a repository and a digest and nothing else, "<repository>@sha256:<64 hex>": the form
-// the kubelet reports in node.status.images. A tag beside the digest would never match that report.
+// IsPinned says whether image is a registry, a repository and a digest and nothing else,
+// "<registry>/<repository>@sha256:<64 hex>": the form the kubelet reports in node.status.images. A tag beside the
+// digest, or a name without its registry (the kubelet reports docker.io/library/<name>), would never match that report.
 func IsPinned(image string) bool {
 	repository, digest, found := strings.Cut(image, "@sha256:")
-	if !found || repository == "" || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+	if !found || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
 		return false
 	}
-	lastSegment := repository[strings.LastIndex(repository, "/")+1:]
-	return !strings.Contains(lastSegment, ":")
+	segments := strings.Split(repository, "/")
+	registry := segments[0]
+	if len(segments) < 2 || !(strings.ContainsAny(registry, ".:") || registry == "localhost") {
+		return false
+	}
+	for _, segment := range segments[1:] {
+		if segment == "" {
+			return false
+		}
+	}
+	return !strings.Contains(segments[len(segments)-1], ":")
 }

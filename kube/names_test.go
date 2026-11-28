@@ -67,6 +67,10 @@ func TestIsPinned_IsARepositoryAndADigest_WithNoTag(t *testing.T) {
 		"ghcr.io/x/go@sha256:ab":                                  false,
 		"ghcr.io/x/go:latest":                                     false,
 		digest:                                                    false,
+		"python" + digest:                                         false, // the kubelet reports docker.io/library/python
+		"ghcr.io/" + digest:                                       false,
+		"localhost:5000" + digest:                                 false,
+		"ghcr.io/x/go@sha256:" + strings.Repeat("AB", 32):         false,
 	} {
 		if got := IsPinned(image); got != want {
 			t.Errorf("%s: %v, want %v", image, got, want)

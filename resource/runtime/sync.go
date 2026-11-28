@@ -23,7 +23,7 @@ type Cluster interface {
 }
 
 // maxPullRounds: pull pods one node gets within one lease, a new one each time the last ended without the image (a
-// refused pull past its deadline, an eviction). Past it the lease fails, retryable, and the next lease starts again.
+// refused pull past its 240 s deadline, an eviction, a pod deleted). Past it the lease fails, retryable, and the next lease starts again.
 const maxPullRounds = 3
 
 // badCommandError: a command this worker cannot run as written, whatever the cluster does.
@@ -83,7 +83,7 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 		return err
 	}
 	selector := kube.LabelRuntimeId + "=" + payload.RuntimeId
-	// Pods of an earlier attempt go first: one left Failed (a pull refused, its deadline passed) would never pull again.
+	// Pods an earlier attempt left go first: no name repeats, so nothing else removes them before their deadline.
 	if err := s.cluster.DeletePods(ctx, kube.SystemNamespace, selector); err != nil {
 		return fmt.Errorf("delete the pull pods of earlier attempts: %w", err)
 	}
@@ -116,8 +116,8 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 }
 
 // pullOnto starts the node's next pull pod unless its last one may still bring the image: one still running, or one
-// that ended after pulling it (the kubelet reports the image a few seconds later). A node that was not Ready at the
-// last read and is now starts at round 1.
+// that ended after pulling it (the kubelet reports the image a few seconds later). A node seen for the first time in
+// this lease starts at round 1; one seen before goes on from its last pod.
 func (s *Sync) pullOnto(ctx context.Context, payload syncPayload, node, request string, rounds map[string]int, logger *slog.Logger) error {
 	if round := rounds[node]; round > 0 {
 		name, err := kube.PullPodName(payload.RuntimeId, node, request, round)

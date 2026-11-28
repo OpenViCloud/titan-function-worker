@@ -68,9 +68,10 @@ go test ./kube -update   # rewrite kube/testdata/*.json from the templates, then
 
 `contract/ProviderCommandKinds.cs` is a verbatim copy of the control plane's list of command kinds, and
 `contract/SOURCE` names the control plane commit it was copied from. A test fails when a kind of the function service in
-that copy has no route here, and another when a route here is not a kind of the function service. The control plane's
-CI job `worker-kinds` is the place to run the first with the control plane's own kinds against this repository's
-`main`, so that a control plane change adding a function kind this repository does not route yet fails its check.
+that copy has no route here, and another when a route here is not a kind of the function service. The control plane
+change that adds the first function kind also makes its CI job `worker-kinds` run the first one, with the control
+plane's own kinds, against this repository's `main`: from then on a control plane change adding a function kind this
+repository does not route yet fails its check.
 To take a newer list:
 
 ```sh
