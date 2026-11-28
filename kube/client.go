@@ -124,6 +124,40 @@ func (c *Client) DeletePods(ctx context.Context, namespace, labelSelector string
 	return err
 }
 
+// PodState is what the worker reads of one pod: whether it exists, its phase, and whether its container's image was
+// pulled (the kubelet set the container's imageID).
+type PodState struct {
+	Exists      bool
+	Phase       string
+	ImagePulled bool
+}
+
+// Pod reads one pod; a pod that is not there is a PodState that does not exist, not an error.
+func (c *Client) Pod(ctx context.Context, namespace, name string) (PodState, error) {
+	var pod struct {
+		Status struct {
+			Phase             string `json:"phase"`
+			ContainerStatuses []struct {
+				ImageID string `json:"imageID"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
+	}
+	err := c.GetJSON(ctx, "/api/v1/namespaces/"+url.PathEscape(namespace)+"/pods/"+url.PathEscape(name), &pod)
+	if IsNotFound(err) {
+		return PodState{}, nil
+	}
+	if err != nil {
+		return PodState{}, err
+	}
+	state := PodState{Exists: true, Phase: pod.Status.Phase}
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.ImageID != "" {
+			state.ImagePulled = true
+		}
+	}
+	return state, nil
+}
+
 // GetJSON reads path into target.
 func (c *Client) GetJSON(ctx context.Context, path string, target any) error {
 	body, err := c.send(ctx, http.MethodGet, path, "", nil)

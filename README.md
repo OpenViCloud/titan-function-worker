@@ -21,14 +21,13 @@ cluster, whether every Ready node has its image (`exists`), only when that diffe
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
 LimitRange and ServiceAccount; a function with an HTTP trigger as a Knative Service; a function with a cron trigger as
-a CronJob. No command uses the last two yet; `kube/testdata/*.json` is what they make.
+a CronJob. No command uses any of the three yet; `kube/testdata/*.json` is what they make.
 
 ## Run
 
-The worker runs in a pod of the function cluster, under a ServiceAccount that may read nodes and write pods in the
-`titan-function-system` namespace (the manifests are in `function/` of
-[OpenViCloud/titan-local-cluster](https://github.com/OpenViCloud/titan-local-cluster) for the dev cluster). It reaches
-the API server through the pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
+The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes, and get, create, patch,
+delete and delete as a collection the pods of the `titan-function-system` namespace. It reaches the API server through
+the pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 
 | Variable | Default | |
 |---|---|---|
@@ -56,7 +55,8 @@ pass; the CI run's summary carries its digest.
 
 A package imports only along its role (`TestPackageDependencies_FollowTheRoles`): `loop` knows no resource, `kube` and
 `controlplane` know neither (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
-`commandId`, `leaseId`, `kind`, `key`, `clusterId`, `attempt` and `maxAttempts`; no payload, token or Secret is logged.
+`commandId`, `leaseId`, `kind`, `key`, `clusterId`, `attempt` and `maxAttempts`; no token or Secret is logged, nor a
+payload whole (a sync logs the image it pulls).
 
 ## Development
 
@@ -69,8 +69,9 @@ go test ./kube -update   # rewrite kube/testdata/*.json from the templates, then
 `contract/ProviderCommandKinds.cs` is a verbatim copy of the control plane's list of command kinds, and
 `contract/SOURCE` names the control plane commit it was copied from. A test fails when a kind of the function service in
 that copy has no route here, and another when a route here is not a kind of the function service. The control plane's
-CI runs the first with its own kinds against this repository's `main`: a control plane change adding a function kind
-this repository does not route yet fails its check. To take a newer list:
+CI job `worker-kinds` is the place to run the first with the control plane's own kinds against this repository's
+`main`, so that a control plane change adding a function kind this repository does not route yet fails its check.
+To take a newer list:
 
 ```sh
 scripts/sync-kinds.sh <control-plane commit, tag or branch>

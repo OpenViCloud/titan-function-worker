@@ -18,8 +18,22 @@ import (
 type Cluster interface {
 	ReadyNodes(ctx context.Context) ([]kube.Node, error)
 	Apply(ctx context.Context, object kube.Object) error
+	Pod(ctx context.Context, namespace, name string) (kube.PodState, error)
 	DeletePods(ctx context.Context, namespace, labelSelector string) error
 }
+
+// maxPullRounds: pull pods one node gets within one lease, a new one each time the last ended without the image (a
+// refused pull past its deadline, an eviction). Past it the lease fails, retryable, and the next lease starts again.
+const maxPullRounds = 3
+
+// badCommandError: a command this worker cannot run as written, whatever the cluster does.
+type badCommandError struct{ err error }
+
+func (e badCommandError) Error() string   { return e.err.Error() }
+func (e badCommandError) Unwrap() error   { return e.err }
+func (e badCommandError) Permanent() bool { return true }
+
+func badCommand(err error) error { return badCommandError{err: err} }
 
 // syncPayload mirrors the control plane's function-runtime.sync payload.
 type syncPayload struct {
@@ -47,17 +61,17 @@ func NewSync(cp *controlplane.Client, cluster Cluster, clusterId string, pollEve
 func (s *Sync) payload(leased command.Leased) (syncPayload, error) {
 	var payload syncPayload
 	if err := command.DecodePayload(leased, &payload); err != nil {
-		return payload, err
+		return payload, badCommand(err)
 	}
 	if payload.RuntimeId == "" || payload.RequestId == "" {
-		return payload, command.Permanent(errors.New("function-runtime.sync without a runtime id or a request id"))
+		return payload, badCommand(errors.New("function-runtime.sync without a runtime id or a request id"))
 	}
-	if !strings.Contains(payload.Image, "@sha256:") {
-		return payload, command.Permanent(fmt.Errorf("runtime image %q is not pinned by digest", payload.Image))
+	if !kube.IsPinned(payload.Image) {
+		return payload, badCommand(fmt.Errorf("runtime image %q is not pinned by digest alone", payload.Image))
 	}
 	// The worker runs in one function cluster and reaches no other: a command for another cluster is not its to run.
 	if leased.ClusterId != s.clusterId {
-		return payload, command.Permanent(fmt.Errorf("a command for cluster %q; this worker runs in cluster %q",
+		return payload, badCommand(fmt.Errorf("a command for cluster %q; this worker runs in cluster %q",
 			leased.ClusterId, s.clusterId))
 	}
 	return payload, nil
@@ -73,7 +87,8 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 	if err := s.cluster.DeletePods(ctx, kube.SystemNamespace, selector); err != nil {
 		return fmt.Errorf("delete the pull pods of earlier attempts: %w", err)
 	}
-	applied := map[string]bool{}
+	request := fmt.Sprintf("%s/%d", payload.RequestId, leased.Attempt)
+	rounds := map[string]int{}
 	for {
 		missing, err := s.nodesWithout(ctx, payload.Image)
 		if err != nil {
@@ -83,18 +98,9 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 			break
 		}
 		for _, node := range missing {
-			if applied[node] {
-				continue
+			if err := s.pullOnto(ctx, payload, node, request, rounds, logger); err != nil {
+				return err
 			}
-			pod, err := kube.PullPod(payload.RuntimeId, payload.Image, node, leased.Attempt)
-			if err != nil {
-				return command.Permanent(err)
-			}
-			if err := s.cluster.Apply(ctx, pod); err != nil {
-				return fmt.Errorf("start the pull pod on node %s: %w", node, err)
-			}
-			applied[node] = true
-			logger.Info("pulling the runtime image", "node", node, "image", payload.Image)
 		}
 		select {
 		case <-ctx.Done():
@@ -107,6 +113,39 @@ func (s *Sync) Run(ctx context.Context, leased command.Leased, logger *slog.Logg
 		logger.Warn("deleting the pull pods failed; they end at their deadline", "error", err)
 	}
 	return endRequest(ctx, s.cp, payload.RuntimeId, leased.ClusterId, payload.RequestId, done())
+}
+
+// pullOnto starts the node's next pull pod unless its last one may still bring the image: one still running, or one
+// that ended after pulling it (the kubelet reports the image a few seconds later). A node that was not Ready at the
+// last read and is now starts at round 1.
+func (s *Sync) pullOnto(ctx context.Context, payload syncPayload, node, request string, rounds map[string]int, logger *slog.Logger) error {
+	if round := rounds[node]; round > 0 {
+		name, err := kube.PullPodName(payload.RuntimeId, node, request, round)
+		if err != nil {
+			return badCommand(err)
+		}
+		state, err := s.cluster.Pod(ctx, kube.SystemNamespace, name)
+		if err != nil {
+			return fmt.Errorf("read the pull pod on node %s: %w", node, err)
+		}
+		endedWithoutTheImage := !state.Exists || (state.Phase == "Failed" && !state.ImagePulled)
+		if !endedWithoutTheImage {
+			return nil
+		}
+		if round >= maxPullRounds {
+			return fmt.Errorf("%d pull pods on node %s ended without the image", round, node)
+		}
+	}
+	rounds[node]++
+	pod, err := kube.PullPod(payload.RuntimeId, payload.Image, node, request, rounds[node])
+	if err != nil {
+		return badCommand(err)
+	}
+	if err := s.cluster.Apply(ctx, pod); err != nil {
+		return fmt.Errorf("start the pull pod on node %s: %w", node, err)
+	}
+	logger.Info("pulling the runtime image", "node", node, "image", payload.Image, "round", rounds[node])
+	return nil
 }
 
 // nodesWithout: the Ready nodes whose kubelet does not report image, sorted. A cluster with no Ready node is an error
@@ -141,8 +180,13 @@ func (s *Sync) GiveUp(ctx context.Context, leased command.Leased, cause error, l
 		}
 	}
 	reason := reasonNotPulled
-	if !command.IsRetryable(cause) {
+	var bad badCommandError
+	var refused *kube.HTTPError
+	switch {
+	case errors.As(cause, &bad):
 		reason = reasonBadCommand
+	case errors.As(cause, &refused) && refused.Permanent():
+		reason = reasonRefused
 	}
 	return endRequest(ctx, s.cp, payload.RuntimeId, leased.ClusterId, payload.RequestId, failed(reason, cause))
 }

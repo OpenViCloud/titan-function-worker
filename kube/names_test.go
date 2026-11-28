@@ -39,16 +39,37 @@ func TestRevisionName_IsTheFunctionAndTheVersion(t *testing.T) {
 	}
 }
 
-func TestPullPodName_DiffersByNodeAndAttempt_AndStaysShort(t *testing.T) {
+// A new request starts again at attempt 1, while a pod of the last one may still be terminating: the name differs by
+// request too.
+func TestPullPodName_DiffersByNodeRequestAndRound_AndStaysShort(t *testing.T) {
 	long := strings.Repeat("n", 253)
 	names := map[string]bool{}
 	for _, node := range []string{"a", "b", long} {
-		for _, attempt := range []int{1, 2} {
-			name, err := PullPodName(runtimeId, node, attempt)
-			if err != nil || len(name) > 63 || names[name] {
-				t.Fatalf("%q %v", name, err)
+		for _, request := range []string{"r1", "r2"} {
+			for _, round := range []int{1, 2} {
+				name, err := PullPodName(runtimeId, node, request, round)
+				if err != nil || len(name) > 63 || names[name] {
+					t.Fatalf("%q %v", name, err)
+				}
+				names[name] = true
 			}
-			names[name] = true
+		}
+	}
+}
+
+func TestIsPinned_IsARepositoryAndADigest_WithNoTag(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("ab", 32)
+	for image, want := range map[string]bool{
+		"ghcr.io/openvicloud/titan-function-runtimes/go" + digest: true,
+		"localhost:5100/fn/t/f" + digest:                          true,
+		"ghcr.io/x/go:1" + digest:                                 false,
+		"localhost:5100/fn/t/f:v1" + digest:                       false,
+		"ghcr.io/x/go@sha256:ab":                                  false,
+		"ghcr.io/x/go:latest":                                     false,
+		digest:                                                    false,
+	} {
+		if got := IsPinned(image); got != want {
+			t.Errorf("%s: %v, want %v", image, got, want)
 		}
 	}
 }
@@ -61,7 +82,7 @@ func TestNames_OfAnIdThatIsNotAUuid_AreRefused(t *testing.T) {
 		if _, err := FunctionName(bad); err == nil {
 			t.Errorf("function name of %q", bad)
 		}
-		if _, err := PullPodName(bad, "a", 1); err == nil {
+		if _, err := PullPodName(bad, "a", "r", 1); err == nil {
 			t.Errorf("pull pod of %q", bad)
 		}
 	}

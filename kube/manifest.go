@@ -114,8 +114,19 @@ func egressRules(network ClusterNetwork) ([]any, error) {
 		}
 		excluded[prefix.Addr().Is6()] = append(excluded[prefix.Addr().Is6()], prefix.Masked().String())
 	}
-	if len(network.PodCidrs) == 0 || len(network.ServiceCidrs) == 0 || len(network.NodeCidrs) == 0 {
-		return nil, errors.New("the cluster's pod, service and node ranges are all needed to keep a tenant's pod off them")
+	// Each family the pods have needs its service and node ranges, or the nodes' addresses of that family stay open
+	// (the API server and the kubelet listen on every interface). A family the pods do not have gets no rule.
+	families := map[bool]bool{}
+	for _, cidr := range network.PodCidrs {
+		families[netip.MustParsePrefix(cidr).Addr().Is6()] = true
+	}
+	if len(families) == 0 {
+		return nil, errors.New("the cluster's pod ranges are needed to keep a tenant's pod off the cluster")
+	}
+	for is6 := range families {
+		if !hasFamily(network.ServiceCidrs, is6) || !hasFamily(network.NodeCidrs, is6) {
+			return nil, fmt.Errorf("the pods have %s addresses but the cluster's %s service or node range is missing", family(is6), family(is6))
+		}
 	}
 	toAddresses := func(all string, except []string) map[string]any {
 		blocks := []any{}
@@ -131,7 +142,30 @@ func egressRules(network ClusterNetwork) ([]any, error) {
 		}},
 		"ports": []any{map[string]any{"protocol": "UDP", "port": 53}, map[string]any{"protocol": "TCP", "port": 53}},
 	}
-	return []any{dns, map[string]any{"to": []any{toAddresses("0.0.0.0/0", excluded[false]), toAddresses("::/0", excluded[true])}}}, nil
+	to := []any{}
+	if families[false] {
+		to = append(to, toAddresses("0.0.0.0/0", excluded[false]))
+	}
+	if families[true] {
+		to = append(to, toAddresses("::/0", excluded[true]))
+	}
+	return []any{dns, map[string]any{"to": to}}, nil
+}
+
+func hasFamily(cidrs []string, is6 bool) bool {
+	for _, cidr := range cidrs {
+		if netip.MustParsePrefix(cidr).Addr().Is6() == is6 {
+			return true
+		}
+	}
+	return false
+}
+
+func family(is6 bool) string {
+	if is6 {
+		return "IPv6"
+	}
+	return "IPv4"
 }
 
 // FunctionVersion is what templates 2 and 3 need of one version of a function.
@@ -150,7 +184,7 @@ type FunctionVersion struct {
 }
 
 func (v FunctionVersion) check() error {
-	if !strings.Contains(v.Image, "@sha256:") {
+	if !IsPinned(v.Image) {
 		return fmt.Errorf("function image %q is not pinned by digest", v.Image)
 	}
 	if v.MemoryMiB <= 0 || v.TimeoutSeconds <= 0 || v.Cpu == "" {
@@ -160,7 +194,8 @@ func (v FunctionVersion) check() error {
 }
 
 // container: the customer's container of templates 2 and 3, which differ in the trigger, cron's schedule and the probe.
-func (v FunctionVersion) container(trigger string) map[string]any {
+// Both read the version's environment and secrets from its immutable Secret, named as the revision.
+func (v FunctionVersion) container(trigger, revision string) map[string]any {
 	env := []any{}
 	if v.Handler != "" {
 		env = append(env, envVar("TITAN_HANDLER", v.Handler))
@@ -179,6 +214,7 @@ func (v FunctionVersion) container(trigger string) map[string]any {
 		"image":           v.Image,
 		"imagePullPolicy": "IfNotPresent",
 		"env":             env,
+		"envFrom":         []any{map[string]any{"secretRef": map[string]any{"name": revision}}},
 		"resources":       map[string]any{"requests": resources, "limits": resources},
 		"securityContext": restrictedSecurityContext(),
 		"volumeMounts":    []any{map[string]any{"name": "tmp", "mountPath": "/tmp"}},
@@ -217,8 +253,7 @@ func HttpService(v FunctionVersion) (Object, error) {
 		return nil, err
 	}
 	functionLabels, versionLabels := v.labels()
-	container := v.container("http")
-	container["envFrom"] = []any{map[string]any{"secretRef": map[string]any{"name": revision}}}
+	container := v.container("http", revision)
 	// Set explicitly: without the probe a Python cold start showed an 8.5 s tail; Knative fills the container's port and
 	// moves the probe to queue-proxy (titan-ops features/ovc-function/design.md#k8s-templates).
 	container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{}, "periodSeconds": 1}
@@ -257,12 +292,12 @@ func CronJob(v FunctionVersion) (Object, error) {
 	if len(strings.Fields(v.Schedule)) != 5 {
 		return nil, fmt.Errorf("schedule %q is not five fields", v.Schedule)
 	}
-	namespace, function, _, err := v.names()
+	namespace, function, revision, err := v.names()
 	if err != nil {
 		return nil, err
 	}
 	functionLabels, versionLabels := v.labels()
-	container := v.container("cron")
+	container := v.container("cron", revision)
 	container["name"] = "function"
 	return Object{
 		"apiVersion": "batch/v1", "kind": "CronJob",
@@ -298,11 +333,11 @@ func CronJob(v FunctionVersion) (Object, error) {
 // PullPod pulls a runtime image onto one node: pinned to that node, run in kata-fc so the layers land where a
 // function image built on them finds them. What it runs does not matter (the go runtime has no program of its own, and
 // an adapter without a handler exits): the image is on the node once the kubelet reports it.
-func PullPod(runtimeId, image, node string, attempt int) (Object, error) {
-	if !strings.Contains(image, "@sha256:") {
-		return nil, fmt.Errorf("runtime image %q is not pinned by digest", image)
+func PullPod(runtimeId, image, node, request string, round int) (Object, error) {
+	if !IsPinned(image) {
+		return nil, fmt.Errorf("runtime image %q is not pinned by digest alone", image)
 	}
-	name, err := PullPodName(runtimeId, node, attempt)
+	name, err := PullPodName(runtimeId, node, request, round)
 	if err != nil {
 		return nil, err
 	}
@@ -314,12 +349,14 @@ func PullPod(runtimeId, image, node string, attempt int) (Object, error) {
 			"labels": map[string]any{LabelRuntimeId: runtimeId, LabelManagedBy: FieldManager},
 		},
 		"spec": map[string]any{
-			"nodeName":                     node,
-			"runtimeClassName":             RuntimeClass,
-			"restartPolicy":                "Never",
-			"activeDeadlineSeconds":        600,
-			"enableServiceLinks":           false,
-			"automountServiceAccountToken": false,
+			"nodeName":              node,
+			"runtimeClassName":      RuntimeClass,
+			"restartPolicy":         "Never",
+			"activeDeadlineSeconds": 600,
+			// Nothing in the pod has work to finish: its microVM goes at once rather than after the default 30 s.
+			"terminationGracePeriodSeconds": 1,
+			"enableServiceLinks":            false,
+			"automountServiceAccountToken":  false,
 			"containers": []any{map[string]any{
 				"name":            "pull",
 				"image":           image,
@@ -331,8 +368,8 @@ func PullPod(runtimeId, image, node string, attempt int) (Object, error) {
 	}, nil
 }
 
-// restrictedSecurityContext: user 1000 (the runtime images' user; runAsNonRoot alone leaves the container refused,
-// CreateContainerConfigError), a read-only root and no capability.
+// restrictedSecurityContext: user 1000 set here, not left to the image (with runAsNonRoot alone, an image whose user is
+// root is refused: CreateContainerConfigError, measured on dev with a sample image), a read-only root and no capability.
 func restrictedSecurityContext() map[string]any {
 	return map[string]any{
 		"runAsNonRoot":             true,

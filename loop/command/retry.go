@@ -3,7 +3,7 @@ package command
 import "errors"
 
 // permanent is how an error from any package says no retry can fix it, so that package need not import this one
-// (controlplane.HTTPError for a refusal, cluster.ErrNoCluster).
+// (controlplane.HTTPError and kube.HTTPError for a refusal).
 type permanent interface {
 	Permanent() bool
 }
@@ -33,8 +33,8 @@ func Permanent(err error) error {
 }
 
 // IsRetryable: every error is worth another lease unless some error in its chain says it is permanent
-// (titan-ops architecture/provider-and-worker.md#retry-on-workflow). A Kubernetes API error counts as transient
-// unless it says otherwise: a write the API refused once may pass next time.
+// (titan-ops architecture/provider-commands.md#retry-on-workflow). An error that says nothing, such as a timeout,
+// counts as transient: it may pass next time.
 func IsRetryable(err error) bool {
 	var answer permanent
 	if !errors.As(err, &answer) {

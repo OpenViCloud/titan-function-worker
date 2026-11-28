@@ -21,7 +21,7 @@ func Detail(cause error) string {
 }
 
 // RequestPath is the route that ends the request a command carries, under the resource's own path
-// ("/internal/volumes/{volumeId}", say).
+// ("/internal/function-runtimes/{runtimeId}/clusters/{clusterId}", say).
 func RequestPath(resourcePath string, requestId string) string {
 	return resourcePath + "/requests/" + url.PathEscape(requestId)
 }

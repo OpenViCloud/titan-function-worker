@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,7 +26,8 @@ const (
 // unless the node is in refuses.
 type fakeCluster struct {
 	nodes     []kube.Node
-	refuses   map[string]bool
+	refuses   map[string]bool          // a node whose pull pod fails without the image
+	pods      map[string]kube.PodState // by name
 	applied   []kube.Object
 	deletes   []string
 	listErr   error
@@ -34,7 +36,7 @@ type fakeCluster struct {
 }
 
 func newFakeCluster(names ...string) *fakeCluster {
-	cluster := &fakeCluster{refuses: map[string]bool{}}
+	cluster := &fakeCluster{refuses: map[string]bool{}, pods: map[string]kube.PodState{}}
 	for _, name := range names {
 		cluster.nodes = append(cluster.nodes, kube.Node{Name: name, Images: map[string]bool{}})
 	}
@@ -51,6 +53,7 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 		return c.applyErr
 	}
 	c.applied = append(c.applied, object)
+	name := object["metadata"].(map[string]any)["name"].(string)
 	spec := object["spec"].(map[string]any)
 	node := spec["nodeName"].(string)
 	image := spec["containers"].([]any)[0].(map[string]any)["image"].(string)
@@ -59,7 +62,12 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 			n.Images[image] = true
 		}
 	}
+	c.pods[name] = kube.PodState{Exists: true, Phase: "Failed", ImagePulled: !c.refuses[node]}
 	return nil
+}
+
+func (c *fakeCluster) Pod(ctx context.Context, namespace, name string) (kube.PodState, error) {
+	return c.pods[name], nil
 }
 
 func (c *fakeCluster) DeletePods(ctx context.Context, namespace, labelSelector string) error {
@@ -101,14 +109,14 @@ func TestSync_PullsOntoEachNodeWithoutTheImage_Only_ThenEndsTheRequestDone_AndRe
 		t.Fatalf("pulled on %v, want a,c", nodes)
 	}
 	pod := cluster.applied[0]
-	if pod["spec"].(map[string]any)["runtimeClassName"] != "kata-fc" || !strings.HasSuffix(pod["metadata"].(map[string]any)["name"].(string), "-2") {
+	if pod["spec"].(map[string]any)["runtimeClassName"] != "kata-fc" || !strings.HasPrefix(pod["metadata"].(map[string]any)["name"].(string), "pull-") {
 		t.Fatalf("pod %v", pod)
 	}
 	want := kube.SystemNamespace + " titan/runtime-id=" + runtimeId
 	if len(cluster.deletes) != 2 || cluster.deletes[0] != want || cluster.deletes[1] != want {
 		t.Fatalf("deletes %v: the earlier attempts' pods before, this one's after", cluster.deletes)
 	}
-	ends := cp.RequestsTo("PATCH "+requestPath)
+	ends := cp.RequestsTo("PATCH " + requestPath)
 	if len(ends) != 1 || ends[0].Method != http.MethodPatch || ends[0].Body != `{"outcome":"Done"}` {
 		t.Fatalf("request ends %v", cp.Requests())
 	}
@@ -141,11 +149,58 @@ func TestSync_ANodeThatNeverGetsTheImage_IsRetryable_NamesTheNode_AndEndsNothing
 	if err == nil || !command.IsRetryable(err) || !strings.Contains(err.Error(), "b") {
 		t.Fatalf("err %v", err)
 	}
-	if nodes := cluster.appliedNodes(); strings.Join(nodes, ",") != "a,b" {
-		t.Fatalf("a node's pod was applied again on each read: %v", nodes)
+	if nodes := cluster.appliedNodes(); strings.Join(nodes, ",") != "a,b,b,b" {
+		t.Fatalf("pull pods %v: b's pod ends Failed without the image, so b gets a new one, %d in all", nodes, maxPullRounds)
 	}
 	if len(cp.RequestsTo("PATCH /internal/")) != 0 {
 		t.Fatalf("reported %v", cp.Requests())
+	}
+}
+
+func TestSync_APullPodThatEndedAfterPullingTheImage_IsNotReplaced_WhileTheKubeletCatchesUp(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	late := &lateKubelet{fakeCluster: cluster, reportAfter: 3}
+
+	err := NewSync(cp.Client(), late, clusterId, time.Millisecond).Run(context.Background(), leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err != nil || len(cluster.applied) != 1 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
+	}
+}
+
+// lateKubelet: the pull pod has pulled the image, but the node reports it only after reportAfter reads.
+type lateKubelet struct {
+	*fakeCluster
+	reportAfter int
+	reads       int
+}
+
+func (l *lateKubelet) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
+	l.reads++
+	if l.reads <= l.reportAfter {
+		return []kube.Node{{Name: "a", Images: map[string]bool{}}}, nil
+	}
+	return l.fakeCluster.ReadyNodes(ctx)
+}
+
+func TestSync_EachRequestAndAttempt_NamesItsPodsAfresh(t *testing.T) {
+	names := map[string]bool{}
+	for _, request := range []string{requestId, "2e2d3c4b-5a69-4788-9a0b-c1d2e3f40516"} {
+		for _, attempt := range []int{1, 2} {
+			cp := testsupport.NewControlPlane(t)
+			cluster := newFakeCluster("a")
+			payload := goodPayload()
+			payload["requestId"] = request
+			if err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(context.Background(), leasedSync(payload, attempt), testsupport.DiscardLogger()); err != nil {
+				t.Fatal(err)
+			}
+			name := cluster.applied[0]["metadata"].(map[string]any)["name"].(string)
+			if names[name] {
+				t.Fatalf("%s reused: a pod of an earlier request or attempt may still be terminating", name)
+			}
+			names[name] = true
+		}
 	}
 }
 
@@ -186,15 +241,16 @@ func TestSync_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T) {
 
 func TestGiveUp_EndsTheRequestFailed_WithTheReasonOfItsCause_AndRemovesThePods(t *testing.T) {
 	for cause, reason := range map[error]string{
-		errors.New("the runtime image is not yet on nodes b"): reasonNotPulled,
-		command.Permanent(errors.New("image by tag")):         reasonBadCommand,
+		errors.New("the runtime image is not yet on nodes b"):                                     reasonNotPulled,
+		badCommand(errors.New("image by tag")):                                                    reasonBadCommand,
+		fmt.Errorf("start the pull pod: %w", &kube.HTTPError{StatusCode: 403, Body: "forbidden"}): reasonRefused,
 	} {
 		cp := testsupport.NewControlPlane(t)
 		cluster := newFakeCluster("a")
 
 		err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).GiveUp(context.Background(), leasedSync(goodPayload(), 5), cause, testsupport.DiscardLogger())
 
-		ends := cp.RequestsTo("PATCH "+requestPath)
+		ends := cp.RequestsTo("PATCH " + requestPath)
 		var body RequestEnd
 		if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil {
 			t.Fatalf("err %v, requests %v", err, cp.Requests())

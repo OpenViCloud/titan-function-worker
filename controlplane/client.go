@@ -1,5 +1,4 @@
-// Package controlplane calls the control plane: the /internal routes with X-Internal-Token, and the anonymous catalog
-// routes without it. Any 2xx is success.
+// Package controlplane calls the control plane's /internal routes with X-Internal-Token. Any 2xx is success.
 package controlplane
 
 import (

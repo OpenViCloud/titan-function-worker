@@ -1,5 +1,4 @@
-// Package testsupport holds the fakes the worker's tests share: an httptest control plane, an in-memory Provider, a
-// Recorder of the writes made on a Provider, and a Bucket.
+// Package testsupport holds what the worker's tests share: an httptest control plane and a capture of the log.
 // Only tests import it.
 package testsupport
 

@@ -10,7 +10,7 @@ import (
 )
 
 // -update writes the golden files; the tests then read them back. The golden files are what the templates put on the
-// cluster, read whole in review and applied by hand on the dev function cluster (README).
+// cluster, read whole in review.
 var update = flag.Bool("update", false, "write testdata/*.json from the templates")
 
 func golden(t *testing.T, name string, value any) {
@@ -35,7 +35,7 @@ func golden(t *testing.T, name string, value any) {
 	}
 }
 
-var devNetwork = ClusterNetwork{PodCidrs: []string{"10.42.0.0/16"}, ServiceCidrs: []string{"10.43.0.0/16"}, NodeCidrs: []string{"192.168.0.0/24", "fd00:1::/64"}}
+var devNetwork = ClusterNetwork{PodCidrs: []string{"10.42.0.0/16", "fd42:42::/56"}, ServiceCidrs: []string{"10.43.0.0/16", "fd43::/112"}, NodeCidrs: []string{"192.168.0.0/24", "fd00:1::/64"}}
 
 func sampleVersion() FunctionVersion {
 	return FunctionVersion{
@@ -97,8 +97,27 @@ func TestTenantNamespace_IsTemplate1(t *testing.T) {
 	exceptV4, _ := json.Marshal(at(t, v4, "except"))
 	exceptV6, _ := json.Marshal(at(t, v6, "except"))
 	if at(t, v4, "cidr") != "0.0.0.0/0" || string(exceptV4) != `["169.254.0.0/16","10.42.0.0/16","10.43.0.0/16","192.168.0.0/24"]` ||
-		at(t, v6, "cidr") != "::/0" || string(exceptV6) != `["fe80::/10","fd00:1::/64"]` {
+		at(t, v6, "cidr") != "::/0" || string(exceptV6) != `["fe80::/10","fd42:42::/56","fd43::/112","fd00:1::/64"]` {
 		t.Fatalf("egress %v / %v", v4, v6)
+	}
+}
+
+func TestTenantNamespace_OnACLusterWithoutIpv6Pods_AllowsNoIpv6(t *testing.T) {
+	objects, err := TenantNamespace(tenantId, TenantQuota{}, ContainerLimits{},
+		ClusterNetwork{PodCidrs: []string{"10.42.0.0/16"}, ServiceCidrs: []string{"10.43.0.0/16"}, NodeCidrs: []string{"192.168.0.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := at(t, objects[2], "spec", "egress", 1, "to").([]any)
+	if len(to) != 1 || at(t, to[0], "ipBlock", "cidr") != "0.0.0.0/0" {
+		t.Fatalf("egress %v", to)
+	}
+}
+
+func TestTenantNamespace_WithIpv6Pods_NeedsTheIpv6ServiceAndNodeRanges(t *testing.T) {
+	network := ClusterNetwork{PodCidrs: []string{"10.42.0.0/16", "fd42:42::/56"}, ServiceCidrs: []string{"10.43.0.0/16"}, NodeCidrs: []string{"192.168.0.0/24"}}
+	if _, err := TenantNamespace(tenantId, TenantQuota{}, ContainerLimits{}, network); err == nil {
+		t.Fatal("IPv6 pods with no IPv6 service or node range: the nodes' IPv6 addresses would be open")
 	}
 }
 
@@ -168,6 +187,10 @@ func TestCronJob_IsTemplate3(t *testing.T) {
 		env["TITAN_TIMEOUT_SECONDS"] != "30" {
 		t.Fatalf("env %v", env)
 	}
+	revision, _ := RevisionName(functionId, versionId)
+	if at(t, container, "envFrom", 0, "secretRef", "name") != revision {
+		t.Fatalf("the cron container reads the version's Secret like the HTTP one: %v", container)
+	}
 	if _, has := env["TITAN_SCHEDULED_TIME"]; has {
 		t.Fatal("the adapter takes the minute it starts until it reads the Job's label")
 	}
@@ -204,7 +227,7 @@ func TestTemplates2And3_RefuseAnImageNotPinned_AndAScheduleNotOfFiveFields(t *te
 
 func TestPullPod_PinsTheNode_RunsKataFc_AndNeverRestarts(t *testing.T) {
 	image := "ghcr.io/openvicloud/titan-function-runtimes/go@sha256:" + strings.Repeat("cd", 32)
-	pod, err := PullPod(runtimeId, image, "node-a", 2)
+	pod, err := PullPod(runtimeId, image, "node-a", "r1/1", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +238,9 @@ func TestPullPod_PinsTheNode_RunsKataFc_AndNeverRestarts(t *testing.T) {
 		at(t, pod, "metadata", "labels", LabelRuntimeId) != runtimeId || at(t, pod, "spec", "containers", 0, "image") != image {
 		t.Fatalf("pod %v", pod)
 	}
-	if _, err := PullPod(runtimeId, "ghcr.io/x/go:1", "node-a", 1); err == nil {
-		t.Fatal("an image by tag")
+	for _, bad := range []string{"ghcr.io/x/go:1", "ghcr.io/x/go:1@sha256:" + strings.Repeat("cd", 32), "ghcr.io/x/go@sha256:cd"} {
+		if _, err := PullPod(runtimeId, bad, "node-a", "r1/1", 1); err == nil {
+			t.Errorf("%s: not an image pinned by digest alone", bad)
+		}
 	}
 }

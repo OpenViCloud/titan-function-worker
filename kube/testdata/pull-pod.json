@@ -6,7 +6,7 @@
       "app.kubernetes.io/managed-by": "titan-function-worker",
       "titan/runtime-id": "7d3c2b1a-0f9e-4d8c-b7a6-958473625140"
     },
-    "name": "pull-pu6cwgqptzgyzn5gswchgysria-04c3b593-2",
+    "name": "pull-pu6cwgqptzgyzn5gswchgysria-9a44ddca",
     "namespace": "titan-function-system"
   },
   "spec": {
@@ -43,6 +43,7 @@
     "enableServiceLinks": false,
     "nodeName": "node-a",
     "restartPolicy": "Never",
-    "runtimeClassName": "kata-fc"
+    "runtimeClassName": "kata-fc",
+    "terminationGracePeriodSeconds": 1
   }
 }

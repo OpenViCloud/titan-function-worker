@@ -11,7 +11,8 @@ import (
 // SystemNamespace holds the worker and the short pods that pull a runtime image onto each machine.
 const SystemNamespace = "titan-function-system"
 
-// Labels every object the worker writes carries, for the reconciler and the logs to read back
+// The labels the worker puts on what it writes, for the reconciler and the logs to read back: a function's objects
+// carry the tenant and the function, its pods the version too, a pull pod its runtime
 // (titan-ops features/ovc-function/design.md#k8s-templates).
 const (
 	LabelTenantId   = "titan/tenant-id"
@@ -76,15 +77,26 @@ func RevisionName(functionId, versionId string) (string, error) {
 	return function + "-" + version, nil
 }
 
-// PullPodName is the pod that pulls a runtime image onto one node for one attempt of a sync:
-// "pull-<26>-<8 hex of the node name>-<attempt>". The node name goes in as a hash, since a node may be named up to 253
-// characters; the attempt makes each lease's pods new, so a pod an earlier attempt left Failed is never reused.
-func PullPodName(runtimeId, node string, attempt int) (string, error) {
+// PullPodName is the pod that pulls a runtime image onto one node: "pull-<26>-<8 hex>", the hex a hash of the node,
+// the request and its attempt, and the round within that attempt. A pod of an earlier request or attempt may still be
+// terminating when the next one starts, and a node may be named up to 253 characters.
+func PullPodName(runtimeId, node, request string, round int) (string, error) {
 	encoded, err := base32Of(runtimeId)
 	if err != nil {
 		return "", err
 	}
 	hash := fnv.New32a()
-	hash.Write([]byte(node))
-	return fmt.Sprintf("pull-%s-%08x-%d", encoded, hash.Sum32(), attempt), nil
+	fmt.Fprintf(hash, "%s\x00%s\x00%d", node, request, round)
+	return fmt.Sprintf("pull-%s-%08x", encoded, hash.Sum32()), nil
+}
+
+// IsPinned says whether image is a repository and a digest and nothing else, "<repository>@sha256:<64 hex>": the form
+// the kubelet reports in node.status.images. A tag beside the digest would never match that report.
+func IsPinned(image string) bool {
+	repository, digest, found := strings.Cut(image, "@sha256:")
+	if !found || repository == "" || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+		return false
+	}
+	lastSegment := repository[strings.LastIndex(repository, "/")+1:]
+	return !strings.Contains(lastSegment, ":")
 }
