@@ -1,0 +1,358 @@
+package kube
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+)
+
+// The three templates of titan-ops features/ovc-function/design.md#k8s-templates, and the pod that pulls a runtime
+// image onto one node (titan-ops features/ovc-function/design.md#runtimes). The customer sends no YAML: every object on
+// the cluster comes from here.
+
+// RuntimeClass every customer pod and every pull pod runs in: a Firecracker microVM through Kata Containers, whose
+// snapshotter puts an image's layers on devmapper (an image pulled for a runc pod lands on overlayfs instead).
+const RuntimeClass = "kata-fc"
+
+const userId = 1000
+
+// TenantQuota is the ResourceQuota of a tenant's namespace, from the tenant's quota in Titan.
+type TenantQuota struct {
+	MemoryMiB int
+	Pods      int
+	Services  int
+	CronJobs  int
+}
+
+// ContainerLimits is the LimitRange of a tenant's namespace: the default and the ceiling of each container.
+type ContainerLimits struct {
+	DefaultMemoryMiB int
+	MaxMemoryMiB     int
+	DefaultCpu       string
+	MaxCpu           string
+}
+
+// ClusterNetwork names the ranges a tenant's pod may not reach: the pods, the services and the machines of the cluster.
+// 169.254.0.0/16 (link-local, the metadata address) is always left out.
+type ClusterNetwork struct {
+	PodCidrs     []string
+	ServiceCidrs []string
+	NodeCidrs    []string
+}
+
+// TenantNamespace is template 1: the namespace of a tenant and what isolates it, made when the tenant's first function
+// reaches the cluster.
+func TenantNamespace(tenantId string, quota TenantQuota, limits ContainerLimits, network ClusterNetwork) ([]Object, error) {
+	namespace, err := NamespaceOf(tenantId)
+	if err != nil {
+		return nil, err
+	}
+	egress, err := egressRules(network)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]any{LabelTenantId: tenantId, LabelManagedBy: FieldManager}
+	meta := func(name string) map[string]any {
+		return map[string]any{"name": name, "namespace": namespace, "labels": labels}
+	}
+	return []Object{
+		{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": namespace, "labels": labels}},
+		{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta("tenant-ingress"),
+			"spec": map[string]any{
+				"podSelector": map[string]any{},
+				"policyTypes": []any{"Ingress"},
+				"ingress": []any{map[string]any{"from": []any{
+					map[string]any{"podSelector": map[string]any{}},
+					namespaceNamed("knative-serving"),
+					namespaceNamed("kourier-system"),
+				}}},
+			},
+		},
+		{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta("tenant-egress"),
+			"spec": map[string]any{"podSelector": map[string]any{}, "policyTypes": []any{"Egress"}, "egress": egress},
+		},
+		{
+			"apiVersion": "v1", "kind": "ResourceQuota", "metadata": meta("tenant-quota"),
+			"spec": map[string]any{"hard": map[string]any{
+				"limits.memory":                      mebibytes(quota.MemoryMiB),
+				"pods":                               strconv.Itoa(quota.Pods),
+				"count/services.serving.knative.dev": strconv.Itoa(quota.Services),
+				"count/cronjobs.batch":               strconv.Itoa(quota.CronJobs),
+			}},
+		},
+		{
+			"apiVersion": "v1", "kind": "LimitRange", "metadata": meta("tenant-limits"),
+			"spec": map[string]any{"limits": []any{map[string]any{
+				"type":           "Container",
+				"default":        map[string]any{"memory": mebibytes(limits.DefaultMemoryMiB), "cpu": limits.DefaultCpu},
+				"defaultRequest": map[string]any{"memory": mebibytes(limits.DefaultMemoryMiB), "cpu": limits.DefaultCpu},
+				"max":            map[string]any{"memory": mebibytes(limits.MaxMemoryMiB), "cpu": limits.MaxCpu},
+			}}},
+		},
+		{
+			"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta("default"),
+			"automountServiceAccountToken": false,
+		},
+	}, nil
+}
+
+func namespaceNamed(name string) map[string]any {
+	return map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": name}}}
+}
+
+// egressRules: DNS to kube-dns, and every address of each family but the cluster's own ranges and link-local.
+func egressRules(network ClusterNetwork) ([]any, error) {
+	excluded := map[bool][]string{false: {"169.254.0.0/16"}, true: {"fe80::/10"}}
+	for _, cidr := range append(append(append([]string{}, network.PodCidrs...), network.ServiceCidrs...), network.NodeCidrs...) {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("cluster range %q: %w", cidr, err)
+		}
+		excluded[prefix.Addr().Is6()] = append(excluded[prefix.Addr().Is6()], prefix.Masked().String())
+	}
+	if len(network.PodCidrs) == 0 || len(network.ServiceCidrs) == 0 || len(network.NodeCidrs) == 0 {
+		return nil, errors.New("the cluster's pod, service and node ranges are all needed to keep a tenant's pod off them")
+	}
+	toAddresses := func(all string, except []string) map[string]any {
+		blocks := []any{}
+		for _, cidr := range except {
+			blocks = append(blocks, cidr)
+		}
+		return map[string]any{"ipBlock": map[string]any{"cidr": all, "except": blocks}}
+	}
+	dns := map[string]any{
+		"to": []any{map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "kube-system"}},
+			"podSelector":       map[string]any{"matchLabels": map[string]any{"k8s-app": "kube-dns"}},
+		}},
+		"ports": []any{map[string]any{"protocol": "UDP", "port": 53}, map[string]any{"protocol": "TCP", "port": 53}},
+	}
+	return []any{dns, map[string]any{"to": []any{toAddresses("0.0.0.0/0", excluded[false]), toAddresses("::/0", excluded[true])}}}, nil
+}
+
+// FunctionVersion is what templates 2 and 3 need of one version of a function.
+type FunctionVersion struct {
+	TenantId       string
+	FunctionId     string
+	VersionId      string
+	Image          string // the function image, pinned by digest: "<registry>/fn/<tenantId>/<functionId>@sha256:<digest>"
+	Handler        string // "main.handler" (Python, Node.js); empty for Go, whose bootstrap registers its function
+	MemoryMiB      int
+	Cpu            string
+	TimeoutSeconds int
+	MaxInstances   int
+	Concurrency    int
+	Schedule       string // five fields, UTC; template 3 only
+}
+
+func (v FunctionVersion) check() error {
+	if !strings.Contains(v.Image, "@sha256:") {
+		return fmt.Errorf("function image %q is not pinned by digest", v.Image)
+	}
+	if v.MemoryMiB <= 0 || v.TimeoutSeconds <= 0 || v.Cpu == "" {
+		return errors.New("a function version needs its memory, CPU and timeout")
+	}
+	return nil
+}
+
+// container: the customer's container of templates 2 and 3, which differ in the trigger, cron's schedule and the probe.
+func (v FunctionVersion) container(trigger string) map[string]any {
+	env := []any{}
+	if v.Handler != "" {
+		env = append(env, envVar("TITAN_HANDLER", v.Handler))
+	}
+	env = append(env,
+		envVar("TITAN_TRIGGER", trigger),
+		envVar("TITAN_VERSION_ID", v.VersionId),
+		envVar("TITAN_FUNCTION_ID", v.FunctionId),
+		envVar("TITAN_TIMEOUT_SECONDS", strconv.Itoa(v.TimeoutSeconds)),
+	)
+	if trigger == "cron" {
+		env = append(env, envVar("TITAN_SCHEDULE", v.Schedule))
+	}
+	resources := map[string]any{"memory": mebibytes(v.MemoryMiB), "cpu": v.Cpu}
+	return map[string]any{
+		"image":           v.Image,
+		"imagePullPolicy": "IfNotPresent",
+		"env":             env,
+		"resources":       map[string]any{"requests": resources, "limits": resources},
+		"securityContext": restrictedSecurityContext(),
+		"volumeMounts":    []any{map[string]any{"name": "tmp", "mountPath": "/tmp"}},
+	}
+}
+
+func (v FunctionVersion) labels() (map[string]any, map[string]any) {
+	function := map[string]any{LabelTenantId: v.TenantId, LabelFunctionId: v.FunctionId, LabelManagedBy: FieldManager}
+	version := map[string]any{LabelTenantId: v.TenantId, LabelFunctionId: v.FunctionId, LabelVersionId: v.VersionId}
+	return function, version
+}
+
+func (v FunctionVersion) names() (namespace, function, revision string, err error) {
+	if namespace, err = NamespaceOf(v.TenantId); err != nil {
+		return
+	}
+	if function, err = FunctionName(v.FunctionId); err != nil {
+		return
+	}
+	revision, err = RevisionName(v.FunctionId, v.VersionId)
+	return
+}
+
+// HttpService is template 2: a function with an HTTP trigger, as a Knative Service whose one revision is the version.
+// No terminationGracePeriodSeconds: Knative 1.24 refuses the field in a revision and sets the pod's grace to
+// timeoutSeconds (titan-ops features/ovc-function/design.md#termination-grace).
+func HttpService(v FunctionVersion) (Object, error) {
+	if err := v.check(); err != nil {
+		return nil, err
+	}
+	if v.MaxInstances <= 0 || v.Concurrency <= 0 {
+		return nil, errors.New("an HTTP function needs its instance ceiling and its requests per instance")
+	}
+	namespace, function, revision, err := v.names()
+	if err != nil {
+		return nil, err
+	}
+	functionLabels, versionLabels := v.labels()
+	container := v.container("http")
+	container["envFrom"] = []any{map[string]any{"secretRef": map[string]any{"name": revision}}}
+	// Set explicitly: without the probe a Python cold start showed an 8.5 s tail; Knative fills the container's port and
+	// moves the probe to queue-proxy (titan-ops features/ovc-function/design.md#k8s-templates).
+	container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{}, "periodSeconds": 1}
+	return Object{
+		"apiVersion": "serving.knative.dev/v1", "kind": "Service",
+		"metadata": map[string]any{"name": function, "namespace": namespace, "labels": functionLabels},
+		"spec": map[string]any{"template": map[string]any{
+			"metadata": map[string]any{
+				"name":   revision,
+				"labels": versionLabels,
+				"annotations": map[string]any{
+					"autoscaling.knative.dev/min-scale": "0",
+					"autoscaling.knative.dev/max-scale": strconv.Itoa(v.MaxInstances),
+				},
+			},
+			"spec": map[string]any{
+				"runtimeClassName":             RuntimeClass,
+				"containerConcurrency":         v.Concurrency,
+				"timeoutSeconds":               v.TimeoutSeconds,
+				"enableServiceLinks":           false,
+				"automountServiceAccountToken": false,
+				"containers":                   []any{container},
+				"volumes":                      []any{tmpVolume()},
+			},
+		}},
+	}, nil
+}
+
+// CronJob is template 3: a function with a cron trigger. Each run is a new pod, so a cold start; the adapter in cron
+// mode opens no port, so no readiness probe. TITAN_SCHEDULED_TIME is not set: the adapter takes the minute it starts
+// (titan-ops features/ovc-function/design.md#k8s-templates).
+func CronJob(v FunctionVersion) (Object, error) {
+	if err := v.check(); err != nil {
+		return nil, err
+	}
+	if len(strings.Fields(v.Schedule)) != 5 {
+		return nil, fmt.Errorf("schedule %q is not five fields", v.Schedule)
+	}
+	namespace, function, _, err := v.names()
+	if err != nil {
+		return nil, err
+	}
+	functionLabels, versionLabels := v.labels()
+	container := v.container("cron")
+	container["name"] = "function"
+	return Object{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"name": function + "-cron", "namespace": namespace, "labels": functionLabels},
+		"spec": map[string]any{
+			"schedule":                   v.Schedule,
+			"timeZone":                   "Etc/UTC",
+			"concurrencyPolicy":          "Forbid",
+			"startingDeadlineSeconds":    60,
+			"successfulJobsHistoryLimit": 1,
+			"failedJobsHistoryLimit":     1,
+			"jobTemplate": map[string]any{"spec": map[string]any{
+				"backoffLimit":            0,
+				"activeDeadlineSeconds":   v.TimeoutSeconds,
+				"ttlSecondsAfterFinished": 300,
+				"template": map[string]any{
+					"metadata": map[string]any{"labels": versionLabels},
+					"spec": map[string]any{
+						"restartPolicy":                 "Never",
+						"terminationGracePeriodSeconds": 10,
+						"runtimeClassName":              RuntimeClass,
+						"enableServiceLinks":            false,
+						"automountServiceAccountToken":  false,
+						"containers":                    []any{container},
+						"volumes":                       []any{tmpVolume()},
+					},
+				},
+			}},
+		},
+	}, nil
+}
+
+// PullPod pulls a runtime image onto one node: pinned to that node, run in kata-fc so the layers land where a
+// function image built on them finds them. What it runs does not matter (the go runtime has no program of its own, and
+// an adapter without a handler exits): the image is on the node once the kubelet reports it.
+func PullPod(runtimeId, image, node string, attempt int) (Object, error) {
+	if !strings.Contains(image, "@sha256:") {
+		return nil, fmt.Errorf("runtime image %q is not pinned by digest", image)
+	}
+	name, err := PullPodName(runtimeId, node, attempt)
+	if err != nil {
+		return nil, err
+	}
+	resources := map[string]any{"memory": "64Mi", "cpu": "100m"}
+	return Object{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{
+			"name": name, "namespace": SystemNamespace,
+			"labels": map[string]any{LabelRuntimeId: runtimeId, LabelManagedBy: FieldManager},
+		},
+		"spec": map[string]any{
+			"nodeName":                     node,
+			"runtimeClassName":             RuntimeClass,
+			"restartPolicy":                "Never",
+			"activeDeadlineSeconds":        600,
+			"enableServiceLinks":           false,
+			"automountServiceAccountToken": false,
+			"containers": []any{map[string]any{
+				"name":            "pull",
+				"image":           image,
+				"imagePullPolicy": "IfNotPresent",
+				"resources":       map[string]any{"requests": resources, "limits": resources},
+				"securityContext": restrictedSecurityContext(),
+			}},
+		},
+	}, nil
+}
+
+// restrictedSecurityContext: user 1000 (the runtime images' user; runAsNonRoot alone leaves the container refused,
+// CreateContainerConfigError), a read-only root and no capability.
+func restrictedSecurityContext() map[string]any {
+	return map[string]any{
+		"runAsNonRoot":             true,
+		"runAsUser":                userId,
+		"allowPrivilegeEscalation": false,
+		"readOnlyRootFilesystem":   true,
+		"capabilities":             map[string]any{"drop": []any{"ALL"}},
+	}
+}
+
+// tmpVolume: /tmp, the one writable path. A tmpfs in the microVM's RAM that counts against limits.memory; sizeLimit
+// does not hold in the guest, so none is set.
+func tmpVolume() map[string]any {
+	return map[string]any{"name": "tmp", "emptyDir": map[string]any{}}
+}
+
+func envVar(name, value string) map[string]any {
+	return map[string]any{"name": name, "value": value}
+}
+
+func mebibytes(value int) string {
+	return strconv.Itoa(value) + "Mi"
+}

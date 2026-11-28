@@ -1,0 +1,110 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "CronJob",
+  "metadata": {
+    "labels": {
+      "app.kubernetes.io/managed-by": "titan-function-worker",
+      "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+      "titan/tenant-id": "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90"
+    },
+    "name": "fnl4hgwkq4hvhf7cu3bqos4p2klm-cron",
+    "namespace": "t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90"
+  },
+  "spec": {
+    "concurrencyPolicy": "Forbid",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+      "spec": {
+        "activeDeadlineSeconds": 30,
+        "backoffLimit": 0,
+        "template": {
+          "metadata": {
+            "labels": {
+              "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+              "titan/tenant-id": "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90",
+              "titan/version-id": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "env": [
+                  {
+                    "name": "TITAN_HANDLER",
+                    "value": "main.handler"
+                  },
+                  {
+                    "name": "TITAN_TRIGGER",
+                    "value": "cron"
+                  },
+                  {
+                    "name": "TITAN_VERSION_ID",
+                    "value": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+                  },
+                  {
+                    "name": "TITAN_FUNCTION_ID",
+                    "value": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+                  },
+                  {
+                    "name": "TITAN_TIMEOUT_SECONDS",
+                    "value": "30"
+                  },
+                  {
+                    "name": "TITAN_SCHEDULE",
+                    "value": "*/5 * * * *"
+                  }
+                ],
+                "image": "localhost:5100/fn/0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90/5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b@sha256:abababababababababababababababababababababababababababababababab",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "function",
+                "resources": {
+                  "limits": {
+                    "cpu": "250m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "250m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true,
+                  "runAsUser": 1000
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "restartPolicy": "Never",
+            "runtimeClassName": "kata-fc",
+            "terminationGracePeriodSeconds": 10,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              }
+            ]
+          }
+        },
+        "ttlSecondsAfterFinished": 300
+      }
+    },
+    "schedule": "*/5 * * * *",
+    "startingDeadlineSeconds": 60,
+    "successfulJobsHistoryLimit": 1,
+    "timeZone": "Etc/UTC"
+  }
+}

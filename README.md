@@ -1,0 +1,81 @@
+# titan-function-worker — OpenViCloud's worker on the function cluster
+
+The worker of OVC Function, OpenViCloud's function service: it runs inside the function cluster (Kubernetes, with Kata
+Containers on Firecracker and Knative Serving), leases the function service's commands from the control plane
+([OpenViCloud/titan-control-plane](https://github.com/OpenViCloud/titan-control-plane)) and is the one component that
+writes that cluster's Kubernetes API. The design is titan-ops features/ovc-function/design.md#components.
+
+Each command kind belongs to exactly one worker: this one leases the kinds of the function service (`function.*`,
+`function-runtime.*`); [OpenViCloud/titan-incus-worker](https://github.com/OpenViCloud/titan-incus-worker) leases every
+other kind (titan-ops architecture/provider-commands.md#provider-command-table).
+
+What it runs today:
+
+| Kind | What the worker does |
+|---|---|
+| `function-runtime.sync` | Pulls one runtime image of [OpenViCloud/titan-function-runtimes](https://github.com/OpenViCloud/titan-function-runtimes), pinned by digest, onto every Ready node: a short pod per node that lacks it, pinned to the node and run in the `kata-fc` RuntimeClass (so the layers land on devmapper, where a function image built on them finds them); once each node's kubelet reports the image (`node.status.images`), the pods go and the request ends `Done`. No pod stays to hold the image |
+
+A reconciler reads the nodes every `RECONCILE_INTERVAL` and reports, for each runtime the control plane knows in the
+cluster, whether every Ready node has its image (`exists`), only when that differs from what the control plane recorded.
+
+`kube/manifest.go` also holds the three templates every function object on the cluster comes from
+(titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
+LimitRange and ServiceAccount; a function with an HTTP trigger as a Knative Service; a function with a cron trigger as
+a CronJob. No command uses the last two yet; `kube/testdata/*.json` is what they make.
+
+## Run
+
+The worker runs in a pod of the function cluster, under a ServiceAccount that may read nodes and write pods in the
+`titan-function-system` namespace (the manifests are in `function/` of
+[OpenViCloud/titan-local-cluster](https://github.com/OpenViCloud/titan-local-cluster) for the dev cluster). It reaches
+the API server through the pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
+
+| Variable | Default | |
+|---|---|---|
+| `CP_BASE_URL` | required | The control plane, for `/internal` |
+| `CP_INTERNAL_TOKEN` | required | Sent as `X-Internal-Token` |
+| `FUNCTION_CLUSTER_ID` | required | The id of this cluster among the control plane's function clusters; a command for another cluster fails for good |
+| `HEALTH_ADDR` | `:8080` | `/healthz` answers `ok` |
+| `POLL_INTERVAL` | `2s` | How often an idle worker asks for a command |
+| `RECONCILE_INTERVAL` | `2m` | How often the reconciler reads the cluster |
+
+Image: `ghcr.io/openvicloud/titan-function-worker:<full commit sha>`, linux/amd64, published from `main` once the tests
+pass; the CI run's summary carries its digest.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `main.go` | The one place that knows every package: routes each command kind and starts the command loop and the reconciler |
+| `loop/command`, `loop/reconcile` | Lease, retry and log each command · the reconcile cycle in this worker's cluster; know no resource |
+| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler |
+| `kube/` | The port to the API server (server-side apply as `titan-function-worker`), and every name and manifest Titan puts on the cluster |
+| `controlplane/` | Calls the control plane's `/internal` |
+| `contract/` | The control plane's list of command kinds, and the commit it was copied from |
+| `testsupport/` | A fake control plane and a log capture, for tests only |
+
+A package imports only along its role (`TestPackageDependencies_FollowTheRoles`): `loop` knows no resource, `kube` and
+`controlplane` know neither (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
+`commandId`, `leaseId`, `kind`, `key`, `clusterId`, `attempt` and `maxAttempts`; no payload, token or Secret is logged.
+
+## Development
+
+```sh
+go test ./...
+go build -o function-worker .
+go test ./kube -update   # rewrite kube/testdata/*.json from the templates, then read the diff
+```
+
+`contract/ProviderCommandKinds.cs` is a verbatim copy of the control plane's list of command kinds, and
+`contract/SOURCE` names the control plane commit it was copied from. A test fails when a kind of the function service in
+that copy has no route here, and another when a route here is not a kind of the function service. The control plane's
+CI runs the first with its own kinds against this repository's `main`: a control plane change adding a function kind
+this repository does not route yet fails its check. To take a newer list:
+
+```sh
+scripts/sync-kinds.sh <control-plane commit, tag or branch>
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
