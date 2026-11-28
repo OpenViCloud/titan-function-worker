@@ -176,3 +176,64 @@ func TestInCluster_OutsideACluster_SaysWhy(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestDeleteSecrets_DeletesTheCollectionOfTheLabel(t *testing.T) {
+	client, requests := apiServer(t, http.StatusOK, `{}`)
+
+	if err := client.DeleteSecrets(context.Background(), "t-1", "titan/function-id=f1"); err != nil {
+		t.Fatal(err)
+	}
+
+	request := (*requests)[0]
+	if request.method != http.MethodDelete || request.path != "/api/v1/namespaces/t-1/secrets" ||
+		request.query != "labelSelector=titan%2Ffunction-id%3Df1" {
+		t.Fatalf("request %+v", request)
+	}
+}
+
+func TestKnativeService_ReadsItsLatestRevisions_AndOneNotThereIsNoError(t *testing.T) {
+	found, requests := apiServer(t, http.StatusOK, `{"status":{"latestReadyRevisionName":"fn-a","latestCreatedRevisionName":"fn-b"}}`)
+	state, err := found.KnativeService(context.Background(), "t-1", "fn1")
+	if err != nil || state != (ServiceState{Exists: true, LatestReadyRevision: "fn-a", LatestCreatedRevision: "fn-b"}) ||
+		(*requests)[0].method != http.MethodGet || (*requests)[0].path != "/apis/serving.knative.dev/v1/namespaces/t-1/services/fn1" {
+		t.Fatalf("%+v %v %v", state, err, *requests)
+	}
+	gone, _ := apiServer(t, http.StatusNotFound, `{}`)
+	if state, err := gone.KnativeService(context.Background(), "t-1", "fn1"); err != nil || state.Exists {
+		t.Fatalf("%+v %v", state, err)
+	}
+	broken, _ := apiServer(t, http.StatusForbidden, `{}`)
+	if _, err := broken.KnativeService(context.Background(), "t-1", "fn1"); err == nil {
+		t.Fatal("a 403 is an error")
+	}
+}
+
+func TestRevision_ReadsItsReadyCondition_AndOneNotThereIsNoError(t *testing.T) {
+	failed, requests := apiServer(t, http.StatusOK, `{"status":{"conditions":[
+		{"type":"Active","status":"Unknown","reason":"Deploying"},
+		{"type":"Ready","status":"False","reason":"ExitCode1","message":"Container failed with: boom"}]}}`)
+	state, err := failed.Revision(context.Background(), "t-1", "fn1-v1")
+	if err != nil || state != (RevisionState{Exists: true, Ready: "False", Reason: "ExitCode1", Message: "Container failed with: boom"}) ||
+		(*requests)[0].path != "/apis/serving.knative.dev/v1/namespaces/t-1/revisions/fn1-v1" {
+		t.Fatalf("%+v %v %v", state, err, *requests)
+	}
+	fresh, _ := apiServer(t, http.StatusOK, `{"status":{}}`)
+	if state, err := fresh.Revision(context.Background(), "t-1", "fn1-v1"); err != nil || state != (RevisionState{Exists: true}) {
+		t.Fatalf("%+v %v", state, err)
+	}
+	gone, _ := apiServer(t, http.StatusNotFound, `{}`)
+	if state, err := gone.Revision(context.Background(), "t-1", "fn1-v1"); err != nil || state.Exists {
+		t.Fatalf("%+v %v", state, err)
+	}
+	broken, _ := apiServer(t, http.StatusInternalServerError, `{}`)
+	if _, err := broken.Revision(context.Background(), "t-1", "fn1-v1"); err == nil {
+		t.Fatal("a 500 is an error")
+	}
+}
+
+func TestKnativeServicePath_IsThePathApplyWrites(t *testing.T) {
+	service := Object{"apiVersion": "serving.knative.dev/v1", "kind": "Service", "metadata": map[string]any{"name": "fn1", "namespace": "t-1"}}
+	if path, err := PathOf(service); err != nil || path != KnativeServicePath("t-1", "fn1") {
+		t.Fatalf("%q %v, want %q", path, err, KnativeServicePath("t-1", "fn1"))
+	}
+}

@@ -12,36 +12,68 @@ func lookupFrom(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
-func TestLoadConfig_WithoutTheControlPlaneOrTheCluster_DoesNotStart(t *testing.T) {
-	for _, values := range []map[string]string{
-		{"CP_INTERNAL_TOKEN": "t", "FUNCTION_CLUSTER_ID": "fn-local"},
-		{"CP_BASE_URL": "http://cp", "FUNCTION_CLUSTER_ID": "fn-local"},
-		{"CP_BASE_URL": "http://cp", "CP_INTERNAL_TOKEN": "t"},
-	} {
+// required: every variable without a default, set.
+func required() map[string]string {
+	return map[string]string{
+		"CP_BASE_URL": "http://cp", "CP_INTERNAL_TOKEN": "t", "FUNCTION_CLUSTER_ID": "fn-local",
+		"POD_CIDRS": "10.42.0.0/16", "SERVICE_CIDRS": "10.43.0.0/16", "NODE_CIDRS": "192.168.0.0/24",
+	}
+}
+
+func TestLoadConfig_WithoutAnyRequiredVariable_DoesNotStart(t *testing.T) {
+	for key := range required() {
+		values := required()
+		delete(values, key)
 		if _, err := loadConfig(lookupFrom(values)); err == nil {
-			t.Errorf("%v: started", values)
+			t.Errorf("without %s: started", key)
 		}
 	}
 }
 
-func TestLoadConfig_ReadsTheClusterAndTheIntervals(t *testing.T) {
-	loaded, err := loadConfig(lookupFrom(map[string]string{
-		"CP_BASE_URL": "http://cp", "CP_INTERNAL_TOKEN": "t", "FUNCTION_CLUSTER_ID": "fn-local",
-		"POLL_INTERVAL": "5s", "HEALTH_ADDR": "127.0.0.1:10380",
-	}))
+func TestLoadConfig_ReadsTheClusterTheIntervalsAndTheRanges(t *testing.T) {
+	values := required()
+	values["POLL_INTERVAL"], values["HEALTH_ADDR"] = "5s", "127.0.0.1:10380"
+	values["POD_CIDRS"], values["SERVICE_CIDRS"], values["NODE_CIDRS"] = "10.42.0.0/16, fd42:42::/56", "10.43.0.0/16,fd43::/112", "192.168.0.0/24,fd00:1::/64"
+
+	loaded, err := loadConfig(lookupFrom(values))
 
 	if err != nil || loaded.clusterId != "fn-local" || loaded.pollInterval != 5*time.Second ||
 		loaded.reconcileInterval != 2*time.Minute || loaded.healthAddr != "127.0.0.1:10380" {
 		t.Fatalf("err %v, config %+v", err, loaded)
 	}
+	if strings.Join(loaded.network.PodCidrs, " ") != "10.42.0.0/16 fd42:42::/56" || strings.Join(loaded.network.ServiceCidrs, " ") != "10.43.0.0/16 fd43::/112" ||
+		strings.Join(loaded.network.NodeCidrs, " ") != "192.168.0.0/24 fd00:1::/64" {
+		t.Fatalf("network %+v", loaded.network)
+	}
 }
 
 func TestLoadConfig_ABadInterval_DoesNotStart(t *testing.T) {
 	for _, raw := range []string{"soon", "0s", "-1m"} {
-		values := map[string]string{"CP_BASE_URL": "http://cp", "CP_INTERNAL_TOKEN": "t", "FUNCTION_CLUSTER_ID": "x", "RECONCILE_INTERVAL": raw}
+		values := required()
+		values["RECONCILE_INTERVAL"] = raw
 		if _, err := loadConfig(lookupFrom(values)); err == nil {
 			t.Errorf("RECONCILE_INTERVAL=%s: started", raw)
 		}
+	}
+}
+
+// A tenant's pod would reach the cluster's own ranges: the error names the variable to fix.
+func TestLoadConfig_ARangeThatIsNoRange_OrAFamilyMissingItsRanges_DoesNotStart(t *testing.T) {
+	for key, raw := range map[string]string{
+		"POD_CIDRS":     "10.42.0.0/16,",
+		"SERVICE_CIDRS": "10.43.0.0",
+		"NODE_CIDRS":    " , ",
+	} {
+		values := required()
+		values[key] = raw
+		if _, err := loadConfig(lookupFrom(values)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s=%q: err %v", key, raw, err)
+		}
+	}
+	values := required()
+	values["POD_CIDRS"] = "10.42.0.0/16,fd42:42::/56"
+	if _, err := loadConfig(lookupFrom(values)); err == nil || !strings.Contains(err.Error(), "POD_CIDRS") {
+		t.Errorf("IPv6 pods without an IPv6 service or node range: err %v", err)
 	}
 }
 
@@ -77,7 +109,7 @@ func isFunctionKind(kind string) bool {
 // (titan-ops architecture/provider-and-worker.md#contract-changes). The control plane change that adds the first
 // function kind also makes its CI job worker-kinds run this test against this repository's main with its own kinds.
 func TestRoutes_CoverTheFunctionKinds(t *testing.T) {
-	routes := routes(nil, nil, "")
+	routes := routes(nil, nil, config{})
 
 	for _, kind := range controlPlaneKinds(t) {
 		if !isFunctionKind(kind) {
@@ -91,7 +123,7 @@ func TestRoutes_CoverTheFunctionKinds(t *testing.T) {
 
 // Each kind belongs to exactly one worker: a route here for a kind of the Incus worker would lease its commands too.
 func TestRoutes_RouteOnlyTheFunctionKinds(t *testing.T) {
-	routes := routes(nil, nil, "")
+	routes := routes(nil, nil, config{})
 	if len(routes) == 0 {
 		t.Fatal("no route at all")
 	}

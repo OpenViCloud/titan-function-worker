@@ -20,14 +20,19 @@ import (
 	"github.com/OpenViCloud/titan-function-worker/kube"
 	"github.com/OpenViCloud/titan-function-worker/loop/command"
 	"github.com/OpenViCloud/titan-function-worker/loop/reconcile"
+	"github.com/OpenViCloud/titan-function-worker/resource/function"
 	"github.com/OpenViCloud/titan-function-worker/resource/runtime"
 )
 
 const (
 	// A pull of a runtime image onto every node: up to three pull pods per node, each ending at its 240 s deadline.
 	runtimeSyncTimeout = 15 * time.Minute
-	// How often a sync reads the nodes' images while the pull pods run.
-	runtimeSyncPollEvery = 2 * time.Second
+	// The same pull of the function image, then the wait for its revision: three rounds of 240 s alone pass 10 min.
+	functionDeployTimeout = 15 * time.Minute
+	// Deleting a Knative Service is one call; Knative removes its revisions in the background.
+	functionDeleteTimeout = 2 * time.Minute
+	// How often a sync, a deploy or a delete reads the cluster while it waits.
+	pollEvery = 2 * time.Second
 )
 
 // runner is one loop the process runs until it is told to stop.
@@ -53,7 +58,7 @@ func main() {
 
 	cp := controlplane.New(loaded.cpBaseUrl, loaded.cpInternalToken)
 	running := []runner{
-		command.NewLoop(cp, routes(cp, cluster, loaded.clusterId), loaded.pollInterval, logger),
+		command.NewLoop(cp, routes(cp, cluster, loaded), loaded.pollInterval, logger),
 		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster), loaded.reconcileInterval, logger),
 	}
 	health := healthServer(loaded.healthAddr)
@@ -82,16 +87,21 @@ func main() {
 
 // routes: every kind this worker runs, each with the longest it may take. A nil client or cluster builds the table for
 // the tests that read only its kinds and timeouts.
-func routes(cp *controlplane.Client, cluster runtime.Cluster, clusterId string) map[string]command.Route {
+func routes(cp *controlplane.Client, cluster function.Cluster, loaded config) map[string]command.Route {
 	return map[string]command.Route{
-		"function-runtime.sync": {Handler: runtime.NewSync(cp, cluster, clusterId, runtimeSyncPollEvery), Timeout: runtimeSyncTimeout},
+		"function-runtime.sync": {Handler: runtime.NewSync(cp, cluster, loaded.clusterId, pollEvery), Timeout: runtimeSyncTimeout},
+		"function.deploy":       {Handler: function.NewDeploy(cp, cluster, loaded.clusterId, loaded.network, pollEvery), Timeout: functionDeployTimeout},
+		"function.delete":       {Handler: function.NewDelete(cp, cluster, loaded.clusterId, pollEvery), Timeout: functionDeleteTimeout},
 	}
 }
 
-func reconcilers(cluster runtime.Cluster) []reconcile.Kind {
+func reconcilers(cluster function.Cluster) []reconcile.Kind {
 	return []reconcile.Kind{
 		{Name: "function-runtimes", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
 			return runtime.Reconcile(ctx, cp, cluster, clusterId, logger)
+		}},
+		{Name: "functions", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
+			return function.Reconcile(ctx, cp, cluster, clusterId, logger)
 		}},
 	}
 }

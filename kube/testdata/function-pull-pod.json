@@ -1,0 +1,54 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "labels": {
+      "app.kubernetes.io/managed-by": "titan-function-worker",
+      "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+      "titan/pull-attempt": "r1-1",
+      "titan/version-id": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+    },
+    "name": "pull-ugzmhvhf6zdytcv433ybencwpa-d2996335",
+    "namespace": "titan-function-system"
+  },
+  "spec": {
+    "activeDeadlineSeconds": 240,
+    "automountServiceAccountToken": false,
+    "containers": [
+      {
+        "command": [
+          "/titan-pull-only"
+        ],
+        "image": "localhost:5100/fn/0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90/5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b@sha256:abababababababababababababababababababababababababababababababab",
+        "imagePullPolicy": "IfNotPresent",
+        "name": "pull",
+        "resources": {
+          "limits": {
+            "cpu": "100m",
+            "memory": "64Mi"
+          },
+          "requests": {
+            "cpu": "100m",
+            "memory": "64Mi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "runAsNonRoot": true,
+          "runAsUser": 1000
+        }
+      }
+    ],
+    "enableServiceLinks": false,
+    "nodeName": "node-a",
+    "restartPolicy": "Never",
+    "runtimeClassName": "kata-fc",
+    "terminationGracePeriodSeconds": 1
+  }
+}

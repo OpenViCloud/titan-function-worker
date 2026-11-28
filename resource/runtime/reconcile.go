@@ -19,7 +19,7 @@ type ReconcilableRuntime struct {
 // Reconcile reports, for each runtime the control plane knows in the cluster, whether every Ready node has its image,
 // and only when that differs from what the control plane recorded. It never acts on the cluster and never ends a
 // request.
-func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
+func Reconcile(ctx context.Context, cp *controlplane.Client, cluster PullCluster, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableRuntime
 	if err := cp.GetJSON(ctx, "/internal/reconcile/function-runtimes?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
 		return err

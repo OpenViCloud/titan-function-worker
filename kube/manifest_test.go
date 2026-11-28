@@ -225,9 +225,13 @@ func TestTemplates2And3_RefuseAnImageNotPinned_AndAScheduleNotOfFiveFields(t *te
 	}
 }
 
+func runtimePull(image string) Pull {
+	return Pull{Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: runtimeId, Image: image, Attempt: "r1-1"}
+}
+
 func TestPullPod_PinsTheNode_RunsKataFc_AndNeverRestarts(t *testing.T) {
 	image := "ghcr.io/openvicloud/titan-function-runtimes/go@sha256:" + strings.Repeat("cd", 32)
-	pod, err := PullPod(runtimeId, image, "node-a", "r1/1", 2)
+	pod, err := runtimePull(image).Pod("node-a", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,12 +239,98 @@ func TestPullPod_PinsTheNode_RunsKataFc_AndNeverRestarts(t *testing.T) {
 
 	if at(t, pod, "spec", "nodeName") != "node-a" || at(t, pod, "spec", "runtimeClassName") != "kata-fc" ||
 		at(t, pod, "spec", "restartPolicy") != "Never" || at(t, pod, "metadata", "namespace") != SystemNamespace ||
-		at(t, pod, "metadata", "labels", LabelRuntimeId) != runtimeId || at(t, pod, "spec", "containers", 0, "image") != image {
+		at(t, pod, "metadata", "labels", LabelRuntimeId) != runtimeId || at(t, pod, "metadata", "labels", LabelPullAttempt) != "r1-1" ||
+		at(t, pod, "spec", "containers", 0, "image") != image {
 		t.Fatalf("pod %v", pod)
 	}
+	if _, has := at(t, pod, "spec", "containers", 0).(map[string]any)["command"]; has {
+		t.Fatal("a runtime's pull pod runs the image's own entrypoint")
+	}
 	for _, bad := range []string{"ghcr.io/x/go:1", "ghcr.io/x/go:1@sha256:" + strings.Repeat("cd", 32), "ghcr.io/x/go@sha256:cd"} {
-		if _, err := PullPod(runtimeId, bad, "node-a", "r1/1", 1); err == nil {
+		if _, err := runtimePull(bad).Pod("node-a", 1); err == nil {
 			t.Errorf("%s: not an image pinned by digest alone", bad)
 		}
+	}
+}
+
+// A function image holds the customer's code: its pull pod must never start it, and lives in the system namespace.
+func TestPullPod_OfAFunctionVersion_RunsAPathNoImageHas_AndCarriesTheFunctionAndVersion(t *testing.T) {
+	version := sampleVersion()
+	pull := Pull{
+		Owner:  map[string]string{LabelFunctionId: functionId, LabelVersionId: versionId},
+		NameId: versionId, Image: version.Image, Attempt: "r1-1", Command: []string{PullOnlyCommand},
+	}
+	pod, err := pull.Pod("node-a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "function-pull-pod", pod)
+
+	command, _ := json.Marshal(at(t, pod, "spec", "containers", 0, "command"))
+	if string(command) != `["/titan-pull-only"]` || at(t, pod, "metadata", "labels", LabelFunctionId) != functionId ||
+		at(t, pod, "metadata", "labels", LabelVersionId) != versionId || at(t, pod, "metadata", "namespace") != SystemNamespace {
+		t.Fatalf("pod %v", pod)
+	}
+	if _, has := at(t, pod, "metadata", "labels").(map[string]any)[LabelRuntimeId]; has {
+		t.Fatal("a function's pull pod is no runtime's")
+	}
+}
+
+func TestPull_Selectors_AreTheOwnerSorted_AndThisOrEveryOtherAttempt(t *testing.T) {
+	pull := Pull{Owner: map[string]string{LabelVersionId: "v", LabelFunctionId: "f"}, Attempt: "r1-2"}
+
+	if got := pull.Selector(); got != "titan/function-id=f,titan/version-id=v" {
+		t.Errorf("selector %q", got)
+	}
+	if got := pull.OtherAttempts(); got != "titan/function-id=f,titan/version-id=v,titan/pull-attempt!=r1-2" {
+		t.Errorf("other attempts %q", got)
+	}
+	if got := pull.ThisAttempt(); got != "titan/function-id=f,titan/version-id=v,titan/pull-attempt=r1-2" {
+		t.Errorf("this attempt %q", got)
+	}
+}
+
+// The owner and the attempt end in a label selector the worker deletes by: a value that is not one label value could
+// widen or break it.
+func TestPull_AnOwnerOrAttemptThatIsNotALabelValue_IsRefused(t *testing.T) {
+	image := "ghcr.io/openvicloud/titan-function-runtimes/go@sha256:" + strings.Repeat("cd", 32)
+	for name, pull := range map[string]Pull{
+		"no owner":         {NameId: runtimeId, Image: image, Attempt: "r1-1"},
+		"owner with comma": {Owner: map[string]string{LabelRuntimeId: "a,b"}, NameId: runtimeId, Image: image, Attempt: "r1-1"},
+		"no attempt":       {Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: runtimeId, Image: image},
+		"attempt with !=":  {Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: runtimeId, Image: image, Attempt: "r1!=x"},
+		"attempt too long": {Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: runtimeId, Image: image, Attempt: strings.Repeat("a", 64)},
+		"attempt ends -":   {Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: runtimeId, Image: image, Attempt: "r1-"},
+		"name not an id":   {Owner: map[string]string{LabelRuntimeId: runtimeId}, NameId: "x", Image: image, Attempt: "r1-1"},
+	} {
+		if err := pull.Check(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if _, err := pull.Pod("node-a", 1); err == nil {
+			t.Errorf("%s: a pod", name)
+		}
+	}
+	if err := runtimePull(image).Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVersionSecret_IsImmutable_NamedAsTheRevision_InTheTenantsNamespace(t *testing.T) {
+	secret, err := VersionSecret(sampleVersion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "version-secret", secret)
+
+	revision, _ := RevisionName(functionId, versionId)
+	if at(t, secret, "metadata", "name") != revision || at(t, secret, "metadata", "namespace") != "t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90" ||
+		secret["immutable"] != true || secret["type"] != "Opaque" || at(t, secret, "metadata", "labels", LabelVersionId) != versionId {
+		t.Fatalf("secret %v", secret)
+	}
+	if _, has := secret["data"]; has {
+		t.Fatal("no environment or secret value yet")
+	}
+	if path, err := PathOf(secret); err != nil || path != "/api/v1/namespaces/t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90/secrets/"+revision {
+		t.Fatalf("path %q %v", path, err)
 	}
 }
