@@ -3,8 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/OpenViCloud/titan-function-worker/kube"
 )
 
 type config struct {
@@ -14,6 +18,7 @@ type config struct {
 	healthAddr        string
 	pollInterval      time.Duration
 	reconcileInterval time.Duration
+	network           kube.ClusterNetwork
 }
 
 // loadConfig reads the environment through lookup. The control plane and the cluster the worker runs in are required:
@@ -39,7 +44,37 @@ func loadConfig(lookup func(string) string) (config, error) {
 	if loaded.reconcileInterval, err = durationOr(lookup, "RECONCILE_INTERVAL", 2*time.Minute); err != nil {
 		return config{}, err
 	}
+	if loaded.network, err = clusterNetwork(lookup); err != nil {
+		return config{}, err
+	}
 	return loaded, nil
+}
+
+// clusterNetwork reads the ranges a tenant's pod may not reach (titan-ops features/ovc-function/design.md#k8s-templates).
+// A tenant's namespace made without them would leave the cluster open to its pods, so a missing or wrong range stops
+// the worker at boot, checked as every deploy's namespace checks it, rather than fail each deploy.
+func clusterNetwork(lookup func(string) string) (kube.ClusterNetwork, error) {
+	network := kube.ClusterNetwork{}
+	for _, field := range []struct {
+		key    string
+		target *[]string
+	}{{"POD_CIDRS", &network.PodCidrs}, {"SERVICE_CIDRS", &network.ServiceCidrs}, {"NODE_CIDRS", &network.NodeCidrs}} {
+		raw := lookup(field.key)
+		if strings.TrimSpace(raw) == "" {
+			return kube.ClusterNetwork{}, fmt.Errorf("%s is required: the cluster's ranges, comma-separated, that a tenant's pod may not reach", field.key)
+		}
+		for _, cidr := range strings.Split(raw, ",") {
+			cidr = strings.TrimSpace(cidr)
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				return kube.ClusterNetwork{}, fmt.Errorf("%s: %w", field.key, err)
+			}
+			*field.target = append(*field.target, cidr)
+		}
+	}
+	if _, err := kube.TenantNamespace("00000000-0000-0000-0000-000000000000", kube.TenantQuota{}, kube.ContainerLimits{}, network); err != nil {
+		return kube.ClusterNetwork{}, fmt.Errorf("POD_CIDRS, SERVICE_CIDRS, NODE_CIDRS: %w", err)
+	}
+	return network, nil
 }
 
 func valueOr(value string, fallback string) string {

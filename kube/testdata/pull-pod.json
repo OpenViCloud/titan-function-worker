@@ -4,9 +4,10 @@
   "metadata": {
     "labels": {
       "app.kubernetes.io/managed-by": "titan-function-worker",
+      "titan/pull-attempt": "r1-1",
       "titan/runtime-id": "7d3c2b1a-0f9e-4d8c-b7a6-958473625140"
     },
-    "name": "pull-pu6cwgqptzgyzn5gswchgysria-9a44ddca",
+    "name": "pull-pu6cwgqptzgyzn5gswchgysria-cf995e7c",
     "namespace": "titan-function-system"
   },
   "spec": {

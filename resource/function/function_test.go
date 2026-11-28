@@ -1,0 +1,559 @@
+package function
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OpenViCloud/titan-function-worker/kube"
+	"github.com/OpenViCloud/titan-function-worker/loop/command"
+	"github.com/OpenViCloud/titan-function-worker/testsupport"
+)
+
+const (
+	tenantId   = "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90"
+	functionId = "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+	versionId  = "a1b2c3d4-e5f6-4789-8abc-def012345678"
+	olderId    = "b2c3d4e5-f6a7-4890-9bcd-ef0123456789"
+	requestId  = "1e2d3c4b-5a69-4788-9a0b-c1d2e3f40516"
+	clusterId  = "fn-local"
+	namespace  = "t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90"
+	image      = "localhost:5100/fn/" + tenantId + "/" + functionId + "@sha256:f253fc8f929cefbfdf899cdf8804374c0eb78e23d650f552840ea9e334d116dd"
+)
+
+var network = kube.ClusterNetwork{PodCidrs: []string{"10.42.0.0/16"}, ServiceCidrs: []string{"10.43.0.0/16"}, NodeCidrs: []string{"192.168.0.0/24"}}
+
+// fakeCluster: nodes and their images, as runtime's fake; a pull pod applied on a node puts the image there. A
+// Knative Service applied makes its template's revision revisionOnApply, and when that is Ready, the Service's latest
+// ready revision. A Service deleted is gone after goneAfter more reads, unless it stays.
+type fakeCluster struct {
+	nodes           []kube.Node
+	pods            map[string]kube.PodState
+	services        map[string]kube.ServiceState // by "namespace/name"
+	revisions       map[string]kube.RevisionState
+	revisionOnApply kube.RevisionState
+	serviceErr      error
+	stays           bool
+	goneAfter       int
+	deleted         map[string]int // a deleted Service's reads since
+	applied         []kube.Object
+	deletes         []string
+	listCalls       int
+}
+
+func newFakeCluster(names ...string) *fakeCluster {
+	cluster := &fakeCluster{
+		pods: map[string]kube.PodState{}, services: map[string]kube.ServiceState{}, revisions: map[string]kube.RevisionState{},
+		revisionOnApply: kube.RevisionState{Exists: true, Ready: "True"}, deleted: map[string]int{},
+	}
+	for _, name := range names {
+		cluster.nodes = append(cluster.nodes, kube.Node{Name: name, Images: map[string]bool{}})
+	}
+	return cluster
+}
+
+func (c *fakeCluster) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
+	c.listCalls++
+	return c.nodes, nil
+}
+
+func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
+	c.applied = append(c.applied, object)
+	metadata := object["metadata"].(map[string]any)
+	spec, _ := object["spec"].(map[string]any)
+	switch object["kind"] {
+	case "Pod":
+		node := spec["nodeName"].(string)
+		for _, n := range c.nodes {
+			if n.Name == node {
+				n.Images[spec["containers"].([]any)[0].(map[string]any)["image"].(string)] = true
+			}
+		}
+		c.pods[metadata["name"].(string)] = kube.PodState{Exists: true, Phase: "Failed", ImagePulled: true}
+	case "Service":
+		key := metadata["namespace"].(string) + "/" + metadata["name"].(string)
+		revision := spec["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)
+		c.revisions[metadata["namespace"].(string)+"/"+revision] = c.revisionOnApply
+		service := c.services[key]
+		service.Exists, service.LatestCreatedRevision = true, revision
+		if c.revisionOnApply.Ready == "True" {
+			service.LatestReadyRevision = revision
+		}
+		c.services[key] = service
+	}
+	return nil
+}
+
+func (c *fakeCluster) Pod(ctx context.Context, namespace, name string) (kube.PodState, error) {
+	return c.pods[name], nil
+}
+
+func (c *fakeCluster) DeletePods(ctx context.Context, namespace, labelSelector string) error {
+	c.deletes = append(c.deletes, "pods "+namespace+" "+labelSelector)
+	return nil
+}
+
+func (c *fakeCluster) DeleteSecrets(ctx context.Context, namespace, labelSelector string) error {
+	c.deletes = append(c.deletes, "secrets "+namespace+" "+labelSelector)
+	return nil
+}
+
+func (c *fakeCluster) Delete(ctx context.Context, path string) error {
+	c.deletes = append(c.deletes, "delete "+path)
+	for key := range c.services {
+		namespace, name, _ := strings.Cut(key, "/")
+		if kube.KnativeServicePath(namespace, name) == path && !c.stays {
+			c.deleted[key] = 0
+		}
+	}
+	return nil
+}
+
+func (c *fakeCluster) KnativeService(ctx context.Context, namespace, name string) (kube.ServiceState, error) {
+	if c.serviceErr != nil {
+		return kube.ServiceState{}, c.serviceErr
+	}
+	key := namespace + "/" + name
+	if reads, isDeleted := c.deleted[key]; isDeleted {
+		if reads >= c.goneAfter {
+			delete(c.services, key)
+		}
+		c.deleted[key] = reads + 1
+	}
+	return c.services[key], nil
+}
+
+func (c *fakeCluster) Revision(ctx context.Context, namespace, name string) (kube.RevisionState, error) {
+	return c.revisions[namespace+"/"+name], nil
+}
+
+func (c *fakeCluster) appliedKinds() string {
+	kinds := []string{}
+	for _, object := range c.applied {
+		kind := object["kind"].(string)
+		if kind == "Pod" {
+			kind += "@" + object["spec"].(map[string]any)["nodeName"].(string)
+		}
+		kinds = append(kinds, kind)
+	}
+	return strings.Join(kinds, " ")
+}
+
+func (c *fakeCluster) appliedOf(kind string) []kube.Object {
+	objects := []kube.Object{}
+	for _, object := range c.applied {
+		if object["kind"] == kind {
+			objects = append(objects, object)
+		}
+	}
+	return objects
+}
+
+func leased(kind string, payload map[string]any, attempt int) command.Leased {
+	raw, _ := json.Marshal(payload)
+	return command.Leased{Id: "c1", Kind: kind, ClusterId: clusterId, Payload: raw, Attempt: attempt, MaxAttempts: 5}
+}
+
+func deployPayloadOf(version string) map[string]any {
+	return map[string]any{
+		"functionId": functionId, "requestId": requestId, "tenantId": tenantId, "versionId": version, "image": image,
+		"handler": "main.handler", "memoryMiB": 256, "cpu": "250m", "timeoutSeconds": 30, "maxInstances": 10, "concurrency": 1,
+		"tenantQuota":     map[string]any{"memoryMiB": 43520, "pods": 20, "services": 20, "cronJobs": 20},
+		"containerLimits": map[string]any{"defaultMemoryMiB": 128, "maxMemoryMiB": 2048, "defaultCpu": "125m", "maxCpu": "2000m"},
+	}
+}
+
+func deletePayloadOf() map[string]any {
+	return map[string]any{"functionId": functionId, "requestId": requestId, "tenantId": tenantId}
+}
+
+func names(t *testing.T, version string) (function, revision string) {
+	t.Helper()
+	function, _ = kube.FunctionName(functionId)
+	revision, err := kube.RevisionName(functionId, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return function, revision
+}
+
+const requestPath = "/internal/functions/" + functionId + "/requests/" + requestId
+
+func deploy(cp *testsupport.ControlPlane, cluster Cluster) *Deploy {
+	return NewDeploy(cp.Client(), cluster, clusterId, network, time.Millisecond)
+}
+
+// bounded: a run that never ends (a wait whose condition a bug made unreachable) fails its test in seconds, not at
+// go test's ten-minute timeout.
+func bounded(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestDeploy_AppliesTheNamespace_PullsOntoNodesWithoutTheImage_ThenTheSecretAndTheService_AndEndsDone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a", "b", "c")
+	cluster.nodes[1].Images[image] = true
+	logger, logs := testsupport.NewLogCapture(t)
+
+	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", deployPayloadOf(versionId), 2), logger)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Namespace NetworkPolicy NetworkPolicy ResourceQuota LimitRange ServiceAccount Pod@a Pod@c Secret Service"
+	if got := cluster.appliedKinds(); got != want {
+		t.Fatalf("applied %s, want %s", got, want)
+	}
+	pod := cluster.appliedOf("Pod")[0]
+	container := pod["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	labels := pod["metadata"].(map[string]any)["labels"].(map[string]any)
+	if command, _ := json.Marshal(container["command"]); string(command) != `["/titan-pull-only"]` || container["image"] != image ||
+		labels[kube.LabelFunctionId] != functionId || labels[kube.LabelVersionId] != versionId || labels[kube.LabelPullAttempt] != requestId+"-2" {
+		t.Fatalf("pull pod %v", pod)
+	}
+	owner := kube.SystemNamespace + " titan/function-id=" + functionId + ",titan/version-id=" + versionId
+	if strings.Join(cluster.deletes, "|") != "pods "+owner+",titan/pull-attempt!="+requestId+"-2|pods "+owner+",titan/pull-attempt="+requestId+"-2" {
+		t.Fatalf("deletes %v: the other attempts' pull pods before, this one's after", cluster.deletes)
+	}
+	function, revision := names(t, versionId)
+	if name := cluster.appliedOf("Secret")[0]["metadata"].(map[string]any)["name"]; name != revision {
+		t.Fatalf("secret %v, want the revision's name", name)
+	}
+	ends := cp.RequestsTo("PATCH " + requestPath)
+	if len(ends) != 1 || ends[0].Body != `{"outcome":"Done","externalId":"`+function+`"}` {
+		t.Fatalf("request ends %v", cp.Requests())
+	}
+	if pulling := logs.Records("pulling the image"); len(pulling) != 2 || pulling[0]["node"] != "a" || pulling[1]["node"] != "c" {
+		t.Fatalf("log %v", pulling)
+	}
+}
+
+// Rolling back is deploying the older version: its template names its own revision, and Knative goes back to it.
+func TestDeploy_OfAnOlderVersion_AppliesThatVersionsRevision_AndEndsDoneOnceTheServiceIsBackOnIt(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	function, newer := names(t, versionId)
+	_, older := names(t, olderId)
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, LatestReadyRevision: newer, LatestCreatedRevision: newer}
+
+	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", deployPayloadOf(olderId), 1), testsupport.DiscardLogger())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := cluster.appliedOf("Service")[0]
+	if name := service["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["name"]; name != older {
+		t.Fatalf("template %v, want the older version's revision %s", name, older)
+	}
+	if ends := cp.RequestsTo("PATCH " + requestPath); len(ends) != 1 || !strings.Contains(ends[0].Body, `"Done"`) {
+		t.Fatalf("request ends %v", cp.Requests())
+	}
+}
+
+// A revision Unknown, or Ready while the Service still serves the version before: the deploy waits, and a lease that
+// runs out first is worth another.
+func TestDeploy_ARevisionNotReadyYet_OrNotYetTheServicesLatestReady_IsRetryable_AndEndsNothing(t *testing.T) {
+	for name, revision := range map[string]kube.RevisionState{
+		"not ready yet": {Exists: true, Ready: "Unknown"},
+		"not yet made":  {},
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		cluster.revisionOnApply = revision
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+
+		err := deploy(cp, cluster).Run(ctx, leased("function.deploy", deployPayloadOf(versionId), 1), testsupport.DiscardLogger())
+		cancel()
+
+		if err == nil || !command.IsRetryable(err) || !strings.Contains(err.Error(), "not ready yet") || len(cp.Requests()) != 0 {
+			t.Errorf("%s: err %v, requests %v", name, err, cp.Requests())
+		}
+	}
+
+	cp := testsupport.NewControlPlane(t)
+	cluster := &staleService{fakeCluster: newFakeCluster("a")}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err := deploy(cp, cluster).Run(ctx, leased("function.deploy", deployPayloadOf(versionId), 1), testsupport.DiscardLogger())
+	if err == nil || !command.IsRetryable(err) || len(cp.Requests()) != 0 {
+		t.Fatalf("Ready revision the Service does not serve yet: err %v, requests %v", err, cp.Requests())
+	}
+}
+
+// staleService: the revision is Ready, but the Service still reports the version before it as its latest ready.
+type staleService struct{ *fakeCluster }
+
+func (s *staleService) KnativeService(ctx context.Context, namespace, name string) (kube.ServiceState, error) {
+	return kube.ServiceState{Exists: true, LatestReadyRevision: "fn-before"}, nil
+}
+
+func TestDeploy_ARevisionKnativeSaysIsNotReady_FailsForGood_AndGiveUpSendsKnativesMessage(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.revisionOnApply = kube.RevisionState{Exists: true, Ready: "False", Reason: "ExitCode1", Message: "Container failed with: boom"}
+	handler := deploy(cp, cluster)
+	given := leased("function.deploy", deployPayloadOf(versionId), 1)
+
+	err := handler.Run(bounded(t), given, testsupport.DiscardLogger())
+
+	if err == nil || command.IsRetryable(err) || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
+	if err := handler.GiveUp(context.Background(), given, err, testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var body RequestEnd
+	ends := cp.RequestsTo("PATCH " + requestPath)
+	if len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" ||
+		body.Reason != reasonNotReady || !strings.Contains(body.Detail, "Container failed with: boom") || body.ExternalId != "" {
+		t.Fatalf("request ends %v", cp.Requests())
+	}
+}
+
+func TestDeploy_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T) {
+	with := func(key string, value any) map[string]any { p := deployPayloadOf(versionId); p[key] = value; return p }
+	without := func(key string) map[string]any { p := deployPayloadOf(versionId); delete(p, key); return p }
+	otherCluster := leased("function.deploy", deployPayloadOf(versionId), 1)
+	otherCluster.ClusterId = "fn-elsewhere"
+	cases := map[string]command.Leased{
+		"another cluster":  otherCluster,
+		"payload not JSON": {Kind: "function.deploy", ClusterId: clusterId, Payload: json.RawMessage(`[`)},
+		"image by tag":     leased("function.deploy", with("image", "localhost:5100/fn/t/f:latest"), 1),
+		"tenant not an id": leased("function.deploy", with("tenantId", "acme"), 1),
+		"no quota":         leased("function.deploy", without("tenantQuota"), 1),
+		"no limits":        leased("function.deploy", without("containerLimits"), 1),
+	}
+	for _, key := range []string{"functionId", "requestId", "tenantId", "versionId", "memoryMiB", "cpu", "timeoutSeconds", "maxInstances", "concurrency"} {
+		cases["no "+key] = leased("function.deploy", without(key), 1)
+	}
+	for name, given := range cases {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		err := deploy(cp, cluster).Run(bounded(t), given, testsupport.DiscardLogger())
+		if err == nil || command.IsRetryable(err) || len(cluster.applied) != 0 || len(cluster.deletes) != 0 || cluster.listCalls != 0 || len(cp.Requests()) != 0 {
+			t.Errorf("%s: err %v, applied %d, deletes %v, requests %v", name, err, len(cluster.applied), cluster.deletes, cp.Requests())
+		}
+	}
+}
+
+func TestDeploy_AGoFunction_NeedsNoHandler(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	payload := deployPayloadOf(versionId)
+	delete(payload, "handler")
+
+	if err := deploy(cp, newFakeCluster("a")).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeploy_GiveUp_EndsTheRequestFailed_WithTheReasonOfItsCause_AndRemovesTheVersionsPullPods(t *testing.T) {
+	for cause, reason := range map[error]string{
+		errors.New("the image is not yet on nodes b"):                                                 reasonNotDeployed,
+		badCommand(errors.New("image by tag")):                                                        reasonBadCommand,
+		notReadyError{revision: "r", reason: "ExitCode1", message: "boom"}:                            reasonNotReady,
+		fmt.Errorf("apply the Service: %w", &kube.HTTPError{StatusCode: 422, Body: "quota exceeded"}): reasonRefused,
+		fmt.Errorf("apply the Service: %w", &kube.HTTPError{StatusCode: 409}):                         reasonNotDeployed,
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+
+		err := deploy(cp, cluster).GiveUp(context.Background(), leased("function.deploy", deployPayloadOf(versionId), 5), cause, testsupport.DiscardLogger())
+
+		var body RequestEnd
+		ends := cp.RequestsTo("PATCH " + requestPath)
+		if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil {
+			t.Fatalf("err %v, requests %v", err, cp.Requests())
+		}
+		owner := "pods " + kube.SystemNamespace + " titan/function-id=" + functionId + ",titan/version-id=" + versionId
+		if body.Outcome != "Failed" || body.Reason != reason || body.Detail != cause.Error() || strings.Join(cluster.deletes, "|") != owner {
+			t.Errorf("%v: body %+v, deletes %v", cause, body, cluster.deletes)
+		}
+	}
+}
+
+func TestDeploy_GiveUp_WithoutARequest_ReportsNothing(t *testing.T) {
+	for _, key := range []string{"functionId", "requestId"} {
+		cp := testsupport.NewControlPlane(t)
+		payload := deployPayloadOf(versionId)
+		delete(payload, key)
+
+		err := deploy(cp, newFakeCluster("a")).GiveUp(context.Background(), leased("function.deploy", payload, 5), errors.New("x"), testsupport.DiscardLogger())
+
+		if err != nil || len(cp.Requests()) != 0 {
+			t.Errorf("no %s: err %v, requests %v", key, err, cp.Requests())
+		}
+	}
+}
+
+func TestDeploy_GiveUp_OfACommandForAnotherCluster_TouchesNoPod(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	given := leased("function.deploy", deployPayloadOf(versionId), 1)
+	given.ClusterId = "fn-elsewhere"
+
+	err := deploy(cp, cluster).GiveUp(context.Background(), given, badCommand(errors.New("another cluster")), testsupport.DiscardLogger())
+
+	if err != nil || len(cluster.deletes) != 0 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+		t.Fatalf("err %v, deletes %v, requests %v", err, cluster.deletes, cp.Requests())
+	}
+}
+
+func withService(cluster *fakeCluster) *fakeCluster {
+	function, _ := kube.FunctionName(functionId)
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true}
+	return cluster
+}
+
+func TestDelete_DeletesTheServiceTheSecretsAndThePullPods_AndEndsDoneOnceTheServiceIsGone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := withService(newFakeCluster("a"))
+	cluster.goneAfter = 2
+
+	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	function, _ := kube.FunctionName(functionId)
+	want := "delete " + kube.KnativeServicePath(namespace, function) + "|secrets " + namespace + " titan/function-id=" + functionId +
+		"|pods " + kube.SystemNamespace + " titan/function-id=" + functionId
+	if got := strings.Join(cluster.deletes, "|"); got != want {
+		t.Fatalf("deletes %s, want %s", got, want)
+	}
+	if ends := cp.RequestsTo("PATCH " + requestPath); len(ends) != 1 || ends[0].Body != `{"outcome":"Done"}` {
+		t.Fatalf("request ends %v", cp.Requests())
+	}
+	if cluster.deleted[namespace+"/"+function] < 3 {
+		t.Fatal("Done before the Service was gone")
+	}
+}
+
+func TestDelete_AServiceThatStays_IsRetryable_AndEndsNothing(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := withService(newFakeCluster("a"))
+	cluster.stays = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(ctx, leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
+}
+
+func TestDelete_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T) {
+	without := func(key string) map[string]any { p := deletePayloadOf(); delete(p, key); return p }
+	otherCluster := leased("function.delete", deletePayloadOf(), 1)
+	otherCluster.ClusterId = "fn-elsewhere"
+	for name, given := range map[string]command.Leased{
+		"another cluster": otherCluster,
+		"no function id":  leased("function.delete", without("functionId"), 1),
+		"no request id":   leased("function.delete", without("requestId"), 1),
+		"no tenant id":    leased("function.delete", without("tenantId"), 1),
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := withService(newFakeCluster("a"))
+		err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(bounded(t), given, testsupport.DiscardLogger())
+		if err == nil || command.IsRetryable(err) || len(cluster.deletes) != 0 || len(cp.Requests()) != 0 {
+			t.Errorf("%s: err %v, deletes %v, requests %v", name, err, cluster.deletes, cp.Requests())
+		}
+	}
+}
+
+// A delete is done when the cluster no longer has the function, whatever the last run met on the way.
+func TestDelete_GiveUp_EndsDoneWhenTheServiceIsGone_AndFailedWhenItIsStillThereOrCannotBeRead(t *testing.T) {
+	cause := errors.New("the Knative Service is not gone yet")
+	for name, tc := range map[string]struct {
+		cluster *fakeCluster
+		want    RequestEnd
+	}{
+		"gone":        {newFakeCluster("a"), RequestEnd{Outcome: "Done"}},
+		"still there": {withService(newFakeCluster("a")), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"cannot read": {func() *fakeCluster { c := newFakeCluster("a"); c.serviceErr = errors.New("503"); return c }(), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"refused read": {func() *fakeCluster {
+			c := newFakeCluster("a")
+			c.serviceErr = &kube.HTTPError{StatusCode: 403}
+			return c
+		}(), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+	} {
+		cp := testsupport.NewControlPlane(t)
+
+		err := NewDelete(cp.Client(), tc.cluster, clusterId, time.Millisecond).GiveUp(context.Background(), leased("function.delete", deletePayloadOf(), 5), cause, testsupport.DiscardLogger())
+
+		var body RequestEnd
+		ends := cp.RequestsTo("PATCH " + requestPath)
+		if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body != tc.want {
+			t.Errorf("%s: err %v, requests %v", name, err, cp.Requests())
+		}
+	}
+}
+
+func TestDelete_GiveUp_OfACommandForAnotherCluster_EndsFailed_WithoutReadingTheCluster(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.serviceErr = errors.New("must not be read")
+	given := leased("function.delete", deletePayloadOf(), 1)
+	given.ClusterId = "fn-elsewhere"
+
+	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).GiveUp(context.Background(), given, badCommand(errors.New("another cluster")), testsupport.DiscardLogger())
+
+	var body RequestEnd
+	ends := cp.RequestsTo("PATCH " + requestPath)
+	if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" || body.Reason != reasonBadCommand {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
+}
+
+const reconcilePath = "/internal/reconcile/functions?clusterId=" + clusterId
+
+func TestReconcile_ReportsOnlyWhatDiffersFromTheRecord(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	present := map[string]string{"kept": "11111111-1111-4111-8111-111111111111", "appeared": "33333333-3333-4333-8333-333333333333"}
+	gone := "22222222-2222-4222-8222-222222222222"
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK, `[
+		{"id":"`+present["kept"]+`","tenantId":"`+tenantId+`","currentExistence":"Exists"},
+		{"id":"`+gone+`","tenantId":"`+tenantId+`","currentExistence":"Exists"},
+		{"id":"`+present["appeared"]+`","tenantId":"`+tenantId+`","currentExistence":"NotFound"}]`)
+	cluster := newFakeCluster("a")
+	for _, id := range present {
+		name, _ := kube.FunctionName(id)
+		cluster.services[namespace+"/"+name] = kube.ServiceState{Exists: true}
+	}
+	logger, logs := testsupport.NewLogCapture(t)
+
+	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := cp.RequestsTo("PATCH /internal/functions/")
+	if len(sent) != 2 || sent[0].Path != "/internal/functions/"+gone+"/observation" || sent[0].Body != `{"exists":false}` ||
+		sent[1].Path != "/internal/functions/"+present["appeared"]+"/observation" || sent[1].Body != `{"exists":true}` {
+		t.Fatalf("sent %v", sent)
+	}
+	if lines := logs.Records("reconcile report sent"); len(lines) != 2 || lines[0]["functionId"] != gone || lines[0]["recordedExistence"] != "Exists" {
+		t.Fatalf("log %v", lines)
+	}
+}
+
+func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK, `[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"Exists"}]`)
+	cluster := newFakeCluster("a")
+	cluster.serviceErr = errors.New("503")
+
+	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
+		t.Fatal("a read error says nothing about the function: no error")
+	}
+	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
+		t.Fatalf("sent %v", sent)
+	}
+}

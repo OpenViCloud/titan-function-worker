@@ -24,7 +24,9 @@ var allowedGroupEdges = map[string][]string{
 }
 
 // A resource may use another resource only through an edge named here, with its reason.
-var resourceEdgeAllowlist = map[string]string{}
+var resourceEdgeAllowlist = map[string]string{
+	"resource/function -> resource/runtime": "a deploy puts the function image on every node with the runtime sync's pull loop",
+}
 
 // Resources implement loop/command's Handler; the reconcile loop calls them, never the other way round.
 var forbiddenEdges = map[string]bool{

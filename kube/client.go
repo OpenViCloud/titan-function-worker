@@ -124,6 +124,13 @@ func (c *Client) DeletePods(ctx context.Context, namespace, labelSelector string
 	return err
 }
 
+// DeleteSecrets deletes every Secret of namespace whose labels match labelSelector; none matching is not an error.
+func (c *Client) DeleteSecrets(ctx context.Context, namespace, labelSelector string) error {
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/secrets?" + url.Values{"labelSelector": {labelSelector}}.Encode()
+	_, err := c.send(ctx, http.MethodDelete, path, "", nil)
+	return err
+}
+
 // PodState is what the worker reads of one pod: whether it exists, its phase, and whether its container's image was
 // pulled (the kubelet set the container's imageID).
 type PodState struct {

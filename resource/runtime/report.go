@@ -1,5 +1,6 @@
 // Package runtime runs function-runtime.sync — a runtime image pulled onto every node of the function cluster — and the
-// cluster's runtime reconciler (titan-ops features/ovc-function/design.md#runtimes).
+// cluster's runtime reconciler (titan-ops features/ovc-function/design.md#runtimes). Its pull loop is also how a
+// function's deploy puts the function image on every node.
 package runtime
 
 import (

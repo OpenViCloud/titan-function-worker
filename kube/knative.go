@@ -1,0 +1,80 @@
+package kube
+
+import (
+	"context"
+	"net/url"
+)
+
+const knativeServing = "/apis/serving.knative.dev/v1/namespaces/"
+
+// KnativeServicePath is the API path of the Knative Service name in namespace, to read or delete it.
+func KnativeServicePath(namespace, name string) string {
+	return knativeServing + url.PathEscape(namespace) + "/services/" + url.PathEscape(name)
+}
+
+// ServiceState is what the worker reads of a Knative Service: whether it exists, and its latest revisions as Knative
+// reports them (latestReadyRevisionName stays on the last revision that was Ready while a newer one is not).
+type ServiceState struct {
+	Exists                bool
+	LatestReadyRevision   string
+	LatestCreatedRevision string
+}
+
+// KnativeService reads one Knative Service; one that is not there is a ServiceState that does not exist, not an error.
+func (c *Client) KnativeService(ctx context.Context, namespace, name string) (ServiceState, error) {
+	var service struct {
+		Status struct {
+			LatestReadyRevisionName   string `json:"latestReadyRevisionName"`
+			LatestCreatedRevisionName string `json:"latestCreatedRevisionName"`
+		} `json:"status"`
+	}
+	err := c.GetJSON(ctx, KnativeServicePath(namespace, name), &service)
+	if IsNotFound(err) {
+		return ServiceState{}, nil
+	}
+	if err != nil {
+		return ServiceState{}, err
+	}
+	return ServiceState{
+		Exists:                true,
+		LatestReadyRevision:   service.Status.LatestReadyRevisionName,
+		LatestCreatedRevision: service.Status.LatestCreatedRevisionName,
+	}, nil
+}
+
+// RevisionState is what the worker reads of a Knative Revision: whether it exists, and its Ready condition ("True",
+// "False", "Unknown", or "" before Knative sets it) with Knative's reason and message.
+type RevisionState struct {
+	Exists  bool
+	Ready   string
+	Reason  string
+	Message string
+}
+
+// Revision reads one Knative Revision; one that is not there is a RevisionState that does not exist, not an error.
+func (c *Client) Revision(ctx context.Context, namespace, name string) (RevisionState, error) {
+	var revision struct {
+		Status struct {
+			Conditions []struct {
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Reason  string `json:"reason"`
+				Message string `json:"message"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	err := c.GetJSON(ctx, knativeServing+url.PathEscape(namespace)+"/revisions/"+url.PathEscape(name), &revision)
+	if IsNotFound(err) {
+		return RevisionState{}, nil
+	}
+	if err != nil {
+		return RevisionState{}, err
+	}
+	state := RevisionState{Exists: true}
+	for _, condition := range revision.Status.Conditions {
+		if condition.Type == "Ready" {
+			state.Ready, state.Reason, state.Message = condition.Status, condition.Reason, condition.Message
+		}
+	}
+	return state, nil
+}

@@ -4,22 +4,22 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"fmt"
-	"hash/fnv"
 	"strings"
 )
 
-// SystemNamespace holds the worker and the short pods that pull a runtime image onto each machine.
+// SystemNamespace holds the worker and the short pods that pull a runtime or function image onto each machine.
 const SystemNamespace = "titan-function-system"
 
 // The labels the worker puts on what it writes, for the reconciler and the logs to read back: a function's objects
-// carry the tenant and the function, its pods the version too, a pull pod its runtime
-// (titan-ops features/ovc-function/design.md#k8s-templates).
+// carry the tenant and the function, its pods the version too, a pull pod what it pulls for (a runtime, or a function
+// and its version) and the attempt that started it (titan-ops features/ovc-function/design.md#k8s-templates).
 const (
-	LabelTenantId   = "titan/tenant-id"
-	LabelFunctionId = "titan/function-id"
-	LabelVersionId  = "titan/version-id"
-	LabelRuntimeId  = "titan/runtime-id"
-	LabelManagedBy  = "app.kubernetes.io/managed-by"
+	LabelTenantId    = "titan/tenant-id"
+	LabelFunctionId  = "titan/function-id"
+	LabelVersionId   = "titan/version-id"
+	LabelRuntimeId   = "titan/runtime-id"
+	LabelPullAttempt = "titan/pull-attempt"
+	LabelManagedBy   = "app.kubernetes.io/managed-by"
 )
 
 var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
@@ -77,22 +77,10 @@ func RevisionName(functionId, versionId string) (string, error) {
 	return function + "-" + version, nil
 }
 
-// PullPodName is the pod that pulls a runtime image onto one node: "pull-<26>-<8 hex>", the hex a hash of the node,
-// the request and its attempt, and the round within that attempt. A pod of an earlier request or attempt may still be
-// terminating when the next one starts, and a node may be named up to 253 characters.
-func PullPodName(runtimeId, node, request string, round int) (string, error) {
-	encoded, err := base32Of(runtimeId)
-	if err != nil {
-		return "", err
-	}
-	hash := fnv.New32a()
-	fmt.Fprintf(hash, "%s\x00%s\x00%d", node, request, round)
-	return fmt.Sprintf("pull-%s-%08x", encoded, hash.Sum32()), nil
-}
-
 // IsPinned says whether image is a registry, a repository and a digest and nothing else,
 // "<registry>/<repository>@sha256:<64 hex>": the form the kubelet reports in node.status.images. A tag beside the
-// digest, or a Docker Hub name in a short form, would never match that report.
+// digest, a Docker Hub name in a short form, or a repository with an upper-case letter (an OCI repository name is
+// lower case) would never match that report.
 func IsPinned(image string) bool {
 	repository, digest, found := strings.Cut(image, "@sha256:")
 	if !found || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
@@ -107,7 +95,7 @@ func IsPinned(image string) bool {
 		return false
 	}
 	for _, segment := range segments[1:] {
-		if segment == "" {
+		if segment == "" || segment != strings.ToLower(segment) {
 			return false
 		}
 	}

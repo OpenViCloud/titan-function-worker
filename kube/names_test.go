@@ -41,13 +41,13 @@ func TestRevisionName_IsTheFunctionAndTheVersion(t *testing.T) {
 
 // A new request starts again at attempt 1, while a pod of the last one may still be terminating: the name differs by
 // request too.
-func TestPullPodName_DiffersByNodeRequestAndRound_AndStaysShort(t *testing.T) {
+func TestPullPodName_DiffersByNodeAttemptAndRound_AndStaysShort(t *testing.T) {
 	long := strings.Repeat("n", 253)
 	names := map[string]bool{}
 	for _, node := range []string{"a", "b", long} {
-		for _, request := range []string{"r1", "r2"} {
+		for _, attempt := range []string{"r1-1", "r1-2", "r2-1"} {
 			for _, round := range []int{1, 2} {
-				name, err := PullPodName(runtimeId, node, request, round)
+				name, err := Pull{NameId: runtimeId, Attempt: attempt}.PodName(node, round)
 				if err != nil || len(name) > 63 || names[name] {
 					t.Fatalf("%q %v", name, err)
 				}
@@ -75,6 +75,8 @@ func TestIsPinned_IsARepositoryAndADigest_WithNoTag(t *testing.T) {
 		"ghcr.io/" + digest:                                       false,
 		"localhost:5000" + digest:                                 false,
 		"ghcr.io/x/go@sha256:" + strings.Repeat("AB", 32):         false,
+		"ghcr.io/OpenViCloud/go" + digest:                         false, // the kubelet never reports an upper-case repository
+		"localhost:5100/fn/T/f" + digest:                          false,
 	} {
 		if got := IsPinned(image); got != want {
 			t.Errorf("%s: %v, want %v", image, got, want)
@@ -90,7 +92,7 @@ func TestNames_OfAnIdThatIsNotAUuid_AreRefused(t *testing.T) {
 		if _, err := FunctionName(bad); err == nil {
 			t.Errorf("function name of %q", bad)
 		}
-		if _, err := PullPodName(bad, "a", "r", 1); err == nil {
+		if _, err := (Pull{NameId: bad, Attempt: "r-1"}).PodName("a", 1); err == nil {
 			t.Errorf("pull pod of %q", bad)
 		}
 	}

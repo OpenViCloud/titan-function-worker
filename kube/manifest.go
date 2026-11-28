@@ -3,14 +3,16 @@ package kube
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-// The three templates of titan-ops features/ovc-function/design.md#k8s-templates, and the pod that pulls a runtime
-// image onto one node (titan-ops features/ovc-function/design.md#runtimes). The customer sends no YAML: every object on
-// the cluster comes from here.
+// The three templates of titan-ops features/ovc-function/design.md#k8s-templates, a version's Secret, and the pod that
+// pulls an image onto one node (titan-ops features/ovc-function/design.md#runtimes). The customer sends no YAML: every
+// object on the cluster comes from here.
 
 // RuntimeClass every customer pod and every pull pod runs in: a Firecracker microVM through Kata Containers, whose
 // snapshotter puts an image's layers on devmapper (an image pulled for a runc pod lands on overlayfs instead).
@@ -330,42 +332,168 @@ func CronJob(v FunctionVersion) (Object, error) {
 	}, nil
 }
 
-// PullPod pulls a runtime image onto one node: pinned to that node, run in kata-fc so the layers land where a
-// function image built on them finds them. What it runs does not matter (the go runtime has no program of its own, and
-// an adapter without a handler exits): the image is on the node once the kubelet reports it.
-func PullPod(runtimeId, image, node, request string, round int) (Object, error) {
-	if !IsPinned(image) {
-		return nil, fmt.Errorf("runtime image %q is not pinned by digest alone", image)
+// PullOnlyCommand is the command of a function's pull pod: a path no image has, so Kata fails the container before it
+// starts and no customer code ever runs in the system namespace, while the kubelet has already pulled the image into
+// devmapper. Measured on dev 2026-11-28: pulled in 143 ms, the container's StartError exit 128 "the file
+// /titan-pull-only was not found", the pod Failed after 4.5 s, node.status.images listed the digest 12 to 22 s after
+// the pod was created (read every 10 s; titan-ops features/ovc-function/design.md#code-delivery).
+const PullOnlyCommand = "/titan-pull-only"
+
+// Pull is one attempt at putting an image on every node with short pull pods, one per node and round: for a runtime,
+// or for a function version before its revision starts (titan-ops features/ovc-function/design.md#runtimes,
+// titan-ops features/ovc-function/design.md#code-delivery).
+type Pull struct {
+	Owner   map[string]string // what the pull is for: {LabelRuntimeId: id}, or {LabelFunctionId: f, LabelVersionId: v}
+	NameId  string            // the Titan id whose base32 starts the pods' names
+	Image   string
+	Attempt string   // "<requestId>-<attempt>": the pods' LabelPullAttempt, and part of their names
+	Command []string // nil: the image's own entrypoint
+}
+
+// Check refuses a pull whose pods could not be named or labelled, or whose image the kubelet would never report.
+// The owner and the attempt become label values and a label selector, so each must be one label value.
+func (p Pull) Check() error {
+	if !IsPinned(p.Image) {
+		return fmt.Errorf("image %q is not pinned by digest alone", p.Image)
 	}
-	name, err := PullPodName(runtimeId, node, request, round)
+	if _, err := base32Of(p.NameId); err != nil {
+		return err
+	}
+	if len(p.Owner) == 0 {
+		return errors.New("a pull names what it is for")
+	}
+	for key, value := range p.Owner {
+		if !isLabelValue(value) {
+			return fmt.Errorf("pull owner %s=%q is not a label value", key, value)
+		}
+	}
+	if p.Attempt == "" || !isLabelValue(p.Attempt) {
+		return fmt.Errorf("pull attempt %q is not a label value", p.Attempt)
+	}
+	return nil
+}
+
+// PodName is the pod of the pull on one node: "pull-<26>-<8 hex>", the hex a hash of the node, the attempt and the
+// round within it. A pod of an earlier request or attempt may still be terminating when the next one starts, and a
+// node may be named up to 253 characters.
+func (p Pull) PodName(node string, round int) (string, error) {
+	encoded, err := base32Of(p.NameId)
+	if err != nil {
+		return "", err
+	}
+	hash := fnv.New32a()
+	fmt.Fprintf(hash, "%s\x00%s\x00%d", node, p.Attempt, round)
+	return fmt.Sprintf("pull-%s-%08x", encoded, hash.Sum32()), nil
+}
+
+// Pod pulls the image onto one node: pinned to that node, run in kata-fc so the layers land on devmapper, where a
+// function image built on a runtime finds them and a function's revision starts from them. A runtime's pull runs the
+// image's own entrypoint, which does not matter (the go runtime has no program of its own, and an adapter without a
+// handler exits); a function's runs PullOnlyCommand. The image is on the node once the kubelet reports it.
+func (p Pull) Pod(node string, round int) (Object, error) {
+	if err := p.Check(); err != nil {
+		return nil, err
+	}
+	name, err := p.PodName(node, round)
 	if err != nil {
 		return nil, err
 	}
+	labels := map[string]any{LabelPullAttempt: p.Attempt, LabelManagedBy: FieldManager}
+	for key, value := range p.Owner {
+		labels[key] = value
+	}
 	resources := map[string]any{"memory": "64Mi", "cpu": "100m"}
+	container := map[string]any{
+		"name":            "pull",
+		"image":           p.Image,
+		"imagePullPolicy": "IfNotPresent",
+		"resources":       map[string]any{"requests": resources, "limits": resources},
+		"securityContext": restrictedSecurityContext(),
+	}
+	if p.Command != nil {
+		command := []any{}
+		for _, part := range p.Command {
+			command = append(command, part)
+		}
+		container["command"] = command
+	}
 	return Object{
 		"apiVersion": "v1", "kind": "Pod",
-		"metadata": map[string]any{
-			"name": name, "namespace": SystemNamespace,
-			"labels": map[string]any{LabelRuntimeId: runtimeId, LabelManagedBy: FieldManager},
-		},
+		"metadata": map[string]any{"name": name, "namespace": SystemNamespace, "labels": labels},
 		"spec": map[string]any{
 			"nodeName":         node,
 			"runtimeClassName": RuntimeClass,
 			"restartPolicy":    "Never",
-			// Three rounds of it fit in one run of a sync (its 15 min timeout): a pull refused for good ends the pod here.
+			// Three rounds of it fit in one run of a sync or a deploy (15 min timeout each): a pull refused for good
+			// ends the pod here.
 			"activeDeadlineSeconds": 240,
 			// Nothing in the pod has work to finish: its microVM goes at once rather than after the default 30 s.
 			"terminationGracePeriodSeconds": 1,
 			"enableServiceLinks":            false,
 			"automountServiceAccountToken":  false,
-			"containers": []any{map[string]any{
-				"name":            "pull",
-				"image":           image,
-				"imagePullPolicy": "IfNotPresent",
-				"resources":       map[string]any{"requests": resources, "limits": resources},
-				"securityContext": restrictedSecurityContext(),
-			}},
+			"containers":                    []any{container},
 		},
+	}, nil
+}
+
+// Selector matches every pull pod of the owner, whichever attempt started it.
+func (p Pull) Selector() string {
+	keys := make([]string, 0, len(p.Owner))
+	for key := range p.Owner {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	terms := []string{}
+	for _, key := range keys {
+		terms = append(terms, key+"="+p.Owner[key])
+	}
+	return strings.Join(terms, ",")
+}
+
+// OtherAttempts matches the owner's pull pods that another attempt or an overlapping run started.
+func (p Pull) OtherAttempts() string {
+	return p.Selector() + "," + LabelPullAttempt + "!=" + p.Attempt
+}
+
+// ThisAttempt matches the owner's pull pods this attempt started, every round of it.
+func (p Pull) ThisAttempt() string {
+	return p.Selector() + "," + LabelPullAttempt + "=" + p.Attempt
+}
+
+// isLabelValue: at most 63 characters, alphanumeric at both ends, '-', '_' or '.' between.
+func isLabelValue(value string) bool {
+	if len(value) > 63 {
+		return false
+	}
+	for i, r := range value {
+		isAlphanumeric := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		atAnEnd := i == 0 || i == len(value)-1
+		if !isAlphanumeric && (atAnEnd || !strings.ContainsRune("-_.", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// VersionSecret is the Secret of one function version, named as its revision, which templates 2 and 3 read with
+// envFrom. Immutable: a running revision never sees a value change, a new value is a new version
+// (titan-ops features/ovc-function/design.md#function-secrets). It holds no data yet, but the revision does not start
+// without it.
+func VersionSecret(v FunctionVersion) (Object, error) {
+	namespace, _, revision, err := v.names()
+	if err != nil {
+		return nil, err
+	}
+	_, versionLabels := v.labels()
+	labels := map[string]any{LabelManagedBy: FieldManager}
+	for key, value := range versionLabels {
+		labels[key] = value
+	}
+	return Object{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata":  map[string]any{"name": revision, "namespace": namespace, "labels": labels},
+		"type":      "Opaque",
+		"immutable": true,
 	}, nil
 }
 

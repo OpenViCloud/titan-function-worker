@@ -118,16 +118,40 @@ func TestSync_PullsOntoEachNodeWithoutTheImage_Only_ThenEndsTheRequestDone_AndRe
 	if pod["spec"].(map[string]any)["runtimeClassName"] != "kata-fc" || !strings.HasPrefix(pod["metadata"].(map[string]any)["name"].(string), "pull-") {
 		t.Fatalf("pod %v", pod)
 	}
-	want := kube.SystemNamespace + " titan/runtime-id=" + runtimeId
-	if len(cluster.deletes) != 2 || cluster.deletes[0] != want || cluster.deletes[1] != want {
-		t.Fatalf("deletes %v: the earlier attempts' pods before, this one's after", cluster.deletes)
+	before := kube.SystemNamespace + " titan/runtime-id=" + runtimeId + ",titan/pull-attempt!=" + requestId + "-2"
+	after := kube.SystemNamespace + " titan/runtime-id=" + runtimeId + ",titan/pull-attempt=" + requestId + "-2"
+	if len(cluster.deletes) != 2 || cluster.deletes[0] != before || cluster.deletes[1] != after {
+		t.Fatalf("deletes %v: the other attempts' pods before, this one's after", cluster.deletes)
 	}
 	ends := cp.RequestsTo("PATCH " + requestPath)
 	if len(ends) != 1 || ends[0].Method != http.MethodPatch || ends[0].Body != `{"outcome":"Done"}` {
 		t.Fatalf("request ends %v", cp.Requests())
 	}
-	if pulling := logs.Records("pulling the runtime image"); len(pulling) != 2 || pulling[0]["node"] != "a" {
+	if pulling := logs.Records("pulling the image"); len(pulling) != 2 || pulling[0]["node"] != "a" || pulling[0]["image"] != image {
 		t.Fatalf("log %v", pulling)
+	}
+}
+
+// Two runs of one runtime may overlap (a lease that ran out, a second request): the one that ends first must not take
+// the pods of the other, which is still pulling.
+func TestSync_AtTheEnd_DeletesOnlyThePodsOfItsOwnAttempt(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	other := "2e2d3c4b-5a69-4788-9a0b-c1d2e3f40516"
+	payload := goodPayload()
+	payload["requestId"] = other
+
+	if err := NewSync(cp.Client(), cluster, clusterId, time.Millisecond).Run(context.Background(), leasedSync(payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+
+	last := cluster.deletes[len(cluster.deletes)-1]
+	if last != kube.SystemNamespace+" titan/runtime-id="+runtimeId+",titan/pull-attempt="+other+"-1" {
+		t.Fatalf("deleted %q at the end: only this attempt's pods may go", last)
+	}
+	pod := cluster.applied[0]["metadata"].(map[string]any)
+	if pod["labels"].(map[string]any)[kube.LabelPullAttempt] != other+"-1" {
+		t.Fatalf("pod %v does not carry its attempt", pod)
 	}
 }
 
@@ -282,7 +306,7 @@ func TestSync_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T) {
 
 func TestGiveUp_EndsTheRequestFailed_WithTheReasonOfItsCause_AndRemovesThePods(t *testing.T) {
 	for cause, reason := range map[error]string{
-		errors.New("the runtime image is not yet on nodes b"):                                     reasonNotPulled,
+		errors.New("the image is not yet on nodes b"):                                             reasonNotPulled,
 		badCommand(errors.New("image by tag")):                                                    reasonBadCommand,
 		fmt.Errorf("start the pull pod: %w", &kube.HTTPError{StatusCode: 403, Body: "forbidden"}): reasonRefused,
 	} {
@@ -296,7 +320,8 @@ func TestGiveUp_EndsTheRequestFailed_WithTheReasonOfItsCause_AndRemovesThePods(t
 		if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil {
 			t.Fatalf("err %v, requests %v", err, cp.Requests())
 		}
-		if body.Outcome != "Failed" || body.Reason != reason || body.Detail != cause.Error() || len(cluster.deletes) != 1 {
+		if body.Outcome != "Failed" || body.Reason != reason || body.Detail != cause.Error() ||
+			len(cluster.deletes) != 1 || cluster.deletes[0] != kube.SystemNamespace+" titan/runtime-id="+runtimeId {
 			t.Errorf("%v: body %+v, deletes %v", cause, body, cluster.deletes)
 		}
 	}
