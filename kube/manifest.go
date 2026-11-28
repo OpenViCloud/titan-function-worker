@@ -335,7 +335,7 @@ func CronJob(v FunctionVersion) (Object, error) {
 // PullOnlyCommand is the command of a function's pull pod: a path no image has, so Kata fails the container before it
 // starts and no customer code ever runs in the system namespace, while the kubelet has already pulled the image into
 // devmapper. Measured on dev 2026-11-28: pulled in 143 ms, the container's StartError exit 128 "the file
-// /titan-pull-only was not found", the pod Failed after 4.5 s, node.status.images listed the digest about 20 s later
+// /titan-pull-only was not found", the pod Failed after 4.5 s, node.status.images listed the digest about 22 s after the pod was created
 // (titan-ops features/ovc-function/design.md#code-delivery).
 const PullOnlyCommand = "/titan-pull-only"
 

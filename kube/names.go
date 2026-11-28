@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// SystemNamespace holds the worker and the short pods that pull a runtime image onto each machine.
+// SystemNamespace holds the worker and the short pods that pull a runtime or function image onto each machine.
 const SystemNamespace = "titan-function-system"
 
 // The labels the worker puts on what it writes, for the reconciler and the logs to read back: a function's objects
