@@ -1,0 +1,108 @@
+{
+  "apiVersion": "serving.knative.dev/v1",
+  "kind": "Service",
+  "metadata": {
+    "labels": {
+      "app.kubernetes.io/managed-by": "titan-function-worker",
+      "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+      "titan/tenant-id": "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90"
+    },
+    "name": "fnl4hgwkq4hvhf7cu3bqos4p2klm",
+    "namespace": "t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90"
+  },
+  "spec": {
+    "template": {
+      "metadata": {
+        "annotations": {
+          "autoscaling.knative.dev/max-scale": "10",
+          "autoscaling.knative.dev/min-scale": "0"
+        },
+        "labels": {
+          "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+          "titan/tenant-id": "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90",
+          "titan/version-id": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+        },
+        "name": "fnl4hgwkq4hvhf7cu3bqos4p2klm-ugzmhvhf6zdytcv433ybencwpa"
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "containerConcurrency": 1,
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "TITAN_HANDLER",
+                "value": "main.handler"
+              },
+              {
+                "name": "TITAN_TRIGGER",
+                "value": "http"
+              },
+              {
+                "name": "TITAN_VERSION_ID",
+                "value": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+              },
+              {
+                "name": "TITAN_FUNCTION_ID",
+                "value": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b"
+              },
+              {
+                "name": "TITAN_TIMEOUT_SECONDS",
+                "value": "30"
+              }
+            ],
+            "envFrom": [
+              {
+                "secretRef": {
+                  "name": "fnl4hgwkq4hvhf7cu3bqos4p2klm-ugzmhvhf6zdytcv433ybencwpa"
+                }
+              }
+            ],
+            "image": "localhost:5100/fn/0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90/5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b@sha256:abababababababababababababababababababababababababababababababab",
+            "imagePullPolicy": "IfNotPresent",
+            "readinessProbe": {
+              "periodSeconds": 1,
+              "tcpSocket": {}
+            },
+            "resources": {
+              "limits": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              },
+              "requests": {
+                "cpu": "250m",
+                "memory": "256Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsNonRoot": true,
+              "runAsUser": 1000
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/tmp",
+                "name": "tmp"
+              }
+            ]
+          }
+        ],
+        "enableServiceLinks": false,
+        "runtimeClassName": "kata-fc",
+        "timeoutSeconds": 30,
+        "volumes": [
+          {
+            "emptyDir": {},
+            "name": "tmp"
+          }
+        ]
+      }
+    }
+  }
+}
