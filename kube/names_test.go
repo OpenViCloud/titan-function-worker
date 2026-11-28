@@ -71,6 +71,7 @@ func TestIsPinned_IsARepositoryAndADigest_WithNoTag(t *testing.T) {
 		"docker.io/python" + digest:                               false,
 		"index.docker.io/library/python" + digest:                 false,
 		"docker.io/library/python" + digest:                       true,
+		"docker.io/x/go" + digest:                                 true,
 		"ghcr.io/" + digest:                                       false,
 		"localhost:5000" + digest:                                 false,
 		"ghcr.io/x/go@sha256:" + strings.Repeat("AB", 32):         false,
