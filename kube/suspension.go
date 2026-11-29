@@ -7,7 +7,8 @@ import (
 
 // FieldManagerSuspension owns what a tenant's suspension puts on a function: the Service's visibility label and the
 // CronJob's suspend. A deploy applies as FieldManager, whose objects hold neither, so it leaves them; a resume applies
-// the same objects without them, which takes them off (titan-ops features/ovc-function/design.md#function-lifecycle).
+// the same objects without the label and with suspend false, which takes off what the suspension set
+// (titan-ops features/ovc-function/design.md#function-lifecycle).
 const FieldManagerSuspension = "titan-function-worker-suspension"
 
 // LabelVisibility set to VisibilityClusterLocal takes a Knative Service off the public gateway: it answers only inside

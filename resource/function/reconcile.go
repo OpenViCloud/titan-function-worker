@@ -29,8 +29,7 @@ type DesiredFunction struct {
 // Reconcile reports, for each function the control plane knows in the cluster, whether it is in its tenant's namespace
 // as Titan made it, and only when that differs from what the control plane recorded: its Knative Service, and, when the
 // row has its desired state, its CronJob and its Service's visibility. A CronJob deleted or edited by hand, or a
-// visibility changed by hand, is a function not found: deploying its running version again puts its CronJob back; the
-// tenant's next suspend or resume puts the visibility back. It never acts on the cluster and never ends a request.
+// visibility changed by hand, is a function not found. It never acts on the cluster and never ends a request.
 func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableFunction
 	if err := cp.GetJSON(ctx, "/internal/reconcile/functions?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
