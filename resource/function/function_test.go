@@ -76,6 +76,9 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 	if err := c.applyErr[object["kind"].(string)]; err != nil {
 		return err
 	}
+	if err := c.refusedByKnative(object, manager); err != nil {
+		return err
+	}
 	c.applied = append(c.applied, object)
 	c.managers = append(c.managers, manager)
 	metadata := object["metadata"].(map[string]any)
@@ -116,17 +119,28 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 		key := metadata["namespace"].(string) + "/" + metadata["name"].(string)
 		revision := spec["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)
 		service := c.services[key]
-		// As Knative's webhook: the template of a revision that exists is fixed, and an apply of it again differs from
-		// the one Knative defaulted.
-		if service.Exists && service.TemplateRevision == revision {
-			return errors.New(`HTTP 400: admission webhook "validation.webhook.serving.knative.dev" denied the request: Saw the following changes without a name change`)
-		}
 		c.revisions[metadata["namespace"].(string)+"/"+revision] = c.revisionOnApply
 		service.Exists, service.TemplateRevision, service.LatestCreatedRevision = true, revision, revision
 		if c.revisionOnApply.Ready == "True" {
 			service.LatestReadyRevision = revision
 		}
 		c.services[key] = service
+	}
+	return nil
+}
+
+// refusedByKnative: as Knative's webhook, a Service's template that keeps its name is fixed, and an apply of it again
+// differs from the one Knative defaulted.
+func (c *fakeCluster) refusedByKnative(object kube.Object, manager string) error {
+	if object["kind"] != "Service" || manager != kube.FieldManager {
+		return nil
+	}
+	metadata := object["metadata"].(map[string]any)
+	key := metadata["namespace"].(string) + "/" + metadata["name"].(string)
+	revision := object["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)
+	if service := c.services[key]; service.Exists && service.TemplateRevision == revision {
+		return &kube.HTTPError{Method: "PATCH", Path: kube.KnativeServicePath(metadata["namespace"].(string), metadata["name"].(string)),
+			StatusCode: 400, Body: `admission webhook "validation.webhook.serving.knative.dev" denied the request: Saw the following changes without a name change`}
 	}
 	return nil
 }
