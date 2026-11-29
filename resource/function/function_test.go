@@ -1022,6 +1022,9 @@ func TestDeploy_TheKeyHash_IsNotInTheLog(t *testing.T) {
 	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", withKey(deployPayloadOf(versionId), 1, keySha), 1), logger); err != nil {
 		t.Fatal(err)
 	}
+	if len(logs.All()) == 0 {
+		t.Fatal("no log line captured: the test would pass for nothing")
+	}
 	for _, record := range logs.All() {
 		if line, _ := json.Marshal(record); strings.Contains(string(line), keySha) {
 			t.Fatalf("log line %s", line)

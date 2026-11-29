@@ -541,7 +541,7 @@ func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) 
 		data[name] = value
 	}
 	if v.KeySha256 != "" {
-		data[KeyHashVariable] = v.KeySha256 // after the values: a variable of that name is the platform's
+		data[KeyHashVariable] = v.KeySha256 // written last: the platform's hash wins over a value of that name (the control plane refuses TITAN_ names)
 	}
 	if len(data) > 0 {
 		secret["stringData"] = data

@@ -24,7 +24,7 @@ type LogCapture struct {
 
 func NewLogCapture(t *testing.T) (*slog.Logger, *LogCapture) {
 	capture := &LogCapture{t: t}
-	return slog.New(slog.NewJSONHandler(capture, nil)), capture
+	return slog.New(slog.NewJSONHandler(capture, &slog.HandlerOptions{Level: slog.LevelDebug})), capture
 }
 
 func (c *LogCapture) Write(line []byte) (int, error) {
