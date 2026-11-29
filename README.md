@@ -42,7 +42,8 @@ the three. `kube/testdata/*.json` is what they make, with the pull pods and a ve
 The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes; get, create, patch,
 delete and delete as a collection the pods of the `titan-function-system` namespace; create and patch namespaces and,
 in them, the objects of template 1; create, patch and delete as a collection Secrets; get, create, patch and delete
-Knative Services; get Knative Revisions; get, create, patch and delete CronJobs; and list and patch Jobs. It reaches the API server through the
+Knative Services; get Knative Revisions; get, create, patch and delete CronJobs; and list Jobs in every namespace and
+patch them. It reaches the API server through the
 pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 
 | Variable | Default | |
@@ -66,7 +67,7 @@ pass; the CI run's summary carries its digest.
 |---|---|
 | `main.go` | The one place that knows every package: routes each command kind and starts the command loop, the reconciler and, with a log store, the loop of the runs |
 | `loop/command`, `loop/reconcile` | Lease, retry and log each command · the reconcile cycle in this worker's cluster; know no resource |
-| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler |
+| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler; `resource/function/runs.go`, the line of each run stopped at its timeout, is a read on an interval, not a command |
 | `kube/` | The port to the API server (server-side apply as `titan-function-worker`, a suspension as `titan-function-worker-suspension`), and every name and manifest Titan puts on the cluster |
 | `controlplane/` | Calls the control plane's `/internal` |
 | `victorialogs/` | Writes lines into the function cluster's VictoriaLogs |
@@ -75,7 +76,7 @@ pass; the CI run's summary carries its digest.
 
 A package imports only along its role (`TestPackageDependencies_FollowTheRoles`): `loop` knows no resource, `kube` and
 `controlplane` know neither, and a resource uses another only through an edge named with its reason (`resource/function`
-pulls with `resource/runtime`'s loop); `victorialogs` is a port like `kube` (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
+pulls with `resource/runtime`'s loop); `victorialogs` knows neither, and only `main` and `resource` import it (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
 `commandId`, `leaseId`, `kind`, `key`, `clusterId`, `attempt` and `maxAttempts`; no token, password or Secret is logged, nor a
 payload whole (a pull logs the image it pulls), nor a secret's value: the API server's answer to a Secret it refuses is
 not kept in the error either, since it can quote the Secret.

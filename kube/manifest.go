@@ -518,7 +518,7 @@ func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) 
 	return secret, nil
 }
 
-// CronJobPath is the API path of a function's CronJob (template 3) in namespace, to delete it.
+// CronJobPath is the API path of a function's CronJob (template 3) in namespace, to read or delete it.
 func CronJobPath(namespace, function string) string {
 	return "/apis/batch/v1/namespaces/" + url.PathEscape(namespace) + "/cronjobs/" + url.PathEscape(function+"-cron")
 }

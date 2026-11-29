@@ -18,8 +18,8 @@ import (
 // StreamTitan names a line Titan writes, beside a pod's stdout and stderr.
 const StreamTitan = "titan"
 
-// The fields of a line in the store, the same as Vector writes: a function's lines are one stream, by tenant and
-// function, so the control plane reads them with a stream filter.
+// The fields of a line in the store: a function's lines are one stream, by tenant and function, so the control plane
+// reads them with a stream filter.
 const (
 	FieldTenantId   = "titan_tenant_id"
 	FieldFunctionId = "titan_function_id"

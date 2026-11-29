@@ -28,12 +28,9 @@ type Suspension struct {
 	suspended bool
 }
 
+// NewSuspend: function.suspend. function.resume is the same handler with suspended false (resume.go).
 func NewSuspend(cp *controlplane.Client, cluster Cluster, clusterId string) *Suspension {
 	return &Suspension{cp: cp, cluster: cluster, clusterId: clusterId, suspended: true}
-}
-
-func NewResume(cp *controlplane.Client, cluster Cluster, clusterId string) *Suspension {
-	return &Suspension{cp: cp, cluster: cluster, clusterId: clusterId, suspended: false}
 }
 
 func (s *Suspension) kind() string {

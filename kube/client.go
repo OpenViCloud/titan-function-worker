@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-// FieldManager owns every field the worker applies: a second apply of the same object by the worker is no change.
+// FieldManager owns every field the worker applies but what a suspension sets (FieldManagerSuspension): a second apply of
+// the same object by the worker is no change.
 const FieldManager = "titan-function-worker"
 
 const (

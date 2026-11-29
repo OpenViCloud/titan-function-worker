@@ -116,8 +116,9 @@ type deployPlan struct {
 // Deploy makes a version the one the function's Knative Service serves: the tenant's namespace, the function image on
 // every Ready node, the version's Secret with its environment and secret values, then template 2; once its revision is
 // Ready and the Service's latest ready revision, the version's CronJob (template 3) when it has a schedule, or no
-// CronJob when it has none, then Done. Deploying an older version applies that version's templates again: Knative goes
-// back to its revision (titan-ops features/ovc-function/design.md#function-lifecycle).
+// CronJob when it has none, then Done. A CronJob it applies for a Service that is cluster-local (a suspended tenant's)
+// is suspended as well. Deploying an older version applies that version's templates again: Knative goes back to its
+// revision (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
 	cp        *controlplane.Client
 	cluster   Cluster
