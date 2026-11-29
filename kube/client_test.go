@@ -191,10 +191,10 @@ func TestDeleteSecrets_DeletesTheCollectionOfTheLabel(t *testing.T) {
 	}
 }
 
-func TestKnativeService_ReadsItsLatestRevisions_AndOneNotThereIsNoError(t *testing.T) {
-	found, requests := apiServer(t, http.StatusOK, `{"status":{"latestReadyRevisionName":"fn-a","latestCreatedRevisionName":"fn-b"}}`)
+func TestKnativeService_ReadsItsTemplateAndLatestRevisions_AndOneNotThereIsNoError(t *testing.T) {
+	found, requests := apiServer(t, http.StatusOK, `{"spec":{"template":{"metadata":{"name":"fn-c"}}},"status":{"latestReadyRevisionName":"fn-a","latestCreatedRevisionName":"fn-b"}}`)
 	state, err := found.KnativeService(context.Background(), "t-1", "fn1")
-	if err != nil || state != (ServiceState{Exists: true, LatestReadyRevision: "fn-a", LatestCreatedRevision: "fn-b"}) ||
+	if err != nil || state != (ServiceState{Exists: true, TemplateRevision: "fn-c", LatestReadyRevision: "fn-a", LatestCreatedRevision: "fn-b"}) ||
 		(*requests)[0].method != http.MethodGet || (*requests)[0].path != "/apis/serving.knative.dev/v1/namespaces/t-1/services/fn1" {
 		t.Fatalf("%+v %v %v", state, err, *requests)
 	}

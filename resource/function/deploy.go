@@ -114,11 +114,12 @@ type deployPlan struct {
 }
 
 // Deploy makes a version the one the function's Knative Service serves: the tenant's namespace, the function image on
-// every Ready node, the version's Secret with its environment and secret values, then template 2; once its revision is
-// Ready and the Service's latest ready revision, the version's CronJob (template 3) when it has a schedule, or no
-// CronJob when it has none, then Done. A CronJob it applies for a Service that is cluster-local (a suspended tenant's)
-// is suspended as well. Deploying an older version applies that version's templates again: Knative goes back to its
-// revision (titan-ops features/ovc-function/design.md#function-lifecycle).
+// every Ready node, the version's Secret with its environment and secret values, then template 2 unless the Service's
+// template already names the version's revision; once its revision is Ready and the Service's latest ready revision,
+// the version's CronJob (template 3) when it has a schedule, or no CronJob when it has none, then Done. A CronJob it
+// applies for a Service that is cluster-local (a suspended tenant's) is suspended as well. Deploying an older version
+// applies that version's templates again: Knative goes back to its revision
+// (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
 	cp        *controlplane.Client
 	cluster   Cluster
@@ -234,8 +235,17 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	if err := d.cluster.Apply(ctx, secret); err != nil {
 		return fmt.Errorf("apply the version's Secret: %w", withoutAnswer(err))
 	}
-	if err := d.cluster.Apply(ctx, plan.service); err != nil {
-		return fmt.Errorf("apply the function's Knative Service: %w", err)
+	current, err := d.cluster.KnativeService(ctx, plan.namespace, plan.function)
+	if err != nil {
+		return fmt.Errorf("read the function's Knative Service: %w", err)
+	}
+	// A version is immutable, so a Service whose template already names its revision asks for nothing this apply would
+	// change, for the same templates: Knative's webhook refuses that template applied again, since it differs from the
+	// one Knative defaulted.
+	if !current.Exists || current.TemplateRevision != plan.revision {
+		if err := d.cluster.Apply(ctx, plan.service); err != nil {
+			return fmt.Errorf("apply the function's Knative Service: %w", err)
+		}
 	}
 	logger.Info("waiting for the revision", "revision", plan.revision)
 	service, err := d.waitReady(ctx, plan)

@@ -13,11 +13,12 @@ func KnativeServicePath(namespace, name string) string {
 }
 
 // ServiceState is what the worker reads of a Knative Service: whether it exists, whether it answers only inside the
-// cluster (a suspended tenant's), and its latest revisions as Knative reports them (latestReadyRevisionName stays on
-// the last revision that was Ready while a newer one is not).
+// cluster (a suspended tenant's), the revision its template names, and its latest revisions as Knative reports them
+// (latestReadyRevisionName stays on the last revision that was Ready while a newer one is not).
 type ServiceState struct {
 	Exists                bool
 	ClusterLocal          bool
+	TemplateRevision      string
 	LatestReadyRevision   string
 	LatestCreatedRevision string
 }
@@ -28,6 +29,13 @@ func (c *Client) KnativeService(ctx context.Context, namespace, name string) (Se
 		Metadata struct {
 			Labels map[string]string `json:"labels"`
 		} `json:"metadata"`
+		Spec struct {
+			Template struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+			} `json:"template"`
+		} `json:"spec"`
 		Status struct {
 			LatestReadyRevisionName   string `json:"latestReadyRevisionName"`
 			LatestCreatedRevisionName string `json:"latestCreatedRevisionName"`
@@ -43,6 +51,7 @@ func (c *Client) KnativeService(ctx context.Context, namespace, name string) (Se
 	return ServiceState{
 		Exists:                true,
 		ClusterLocal:          service.Metadata.Labels[LabelVisibility] == VisibilityClusterLocal,
+		TemplateRevision:      service.Spec.Template.Metadata.Name,
 		LatestReadyRevision:   service.Status.LatestReadyRevisionName,
 		LatestCreatedRevision: service.Status.LatestCreatedRevisionName,
 	}, nil
