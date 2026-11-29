@@ -24,7 +24,8 @@ func TestApplyAs_IsAServerSideApply_UnderTheFieldManagerItNames(t *testing.T) {
 }
 
 // A suspension owns one label of the Service and one field of the CronJob, under its own field manager: a deploy's
-// apply as titan-function-worker leaves them, and a resume applies the same objects without them, which takes them off.
+// apply as titan-function-worker leaves them, and a resume applies the same objects without the label and with suspend
+// false.
 func TestSuspensionObjects_HoldOnlyWhatASuspensionOwns(t *testing.T) {
 	for name, test := range map[string]struct {
 		got  Object
