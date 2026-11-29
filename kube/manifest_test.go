@@ -162,7 +162,7 @@ func TestHttpService_IsTemplate2(t *testing.T) {
 		at(t, spec, "runtimeClassName") != "kata-fc" || at(t, spec, "timeoutSeconds") != 30 {
 		t.Fatalf("spec %v", spec)
 	}
-	revision, _ := RevisionName(functionId, versionId)
+	revision, _ := RevisionName(functionId, versionId, 0)
 	if at(t, service, "spec", "template", "metadata", "name") != revision ||
 		at(t, service, "spec", "template", "metadata", "labels", LabelVersionId) != versionId {
 		t.Fatalf("revision %v", at(t, service, "spec", "template", "metadata"))
@@ -192,7 +192,7 @@ func TestCronJob_IsTemplate3(t *testing.T) {
 		env["TITAN_TIMEOUT_SECONDS"] != "30" {
 		t.Fatalf("env %v", env)
 	}
-	revision, _ := RevisionName(functionId, versionId)
+	revision, _ := RevisionName(functionId, versionId, 0)
 	if at(t, container, "envFrom", 0, "secretRef", "name") != revision {
 		t.Fatalf("the cron container reads the version's Secret like the HTTP one: %v", container)
 	}
@@ -336,7 +336,7 @@ func TestVersionSecret_IsImmutable_NamedAsTheRevision_InTheTenantsNamespace(t *t
 	}
 	golden(t, "version-secret", secret)
 
-	revision, _ := RevisionName(functionId, versionId)
+	revision, _ := RevisionName(functionId, versionId, 0)
 	if at(t, secret, "metadata", "name") != revision || at(t, secret, "metadata", "namespace") != "t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90" ||
 		secret["immutable"] != true || secret["type"] != "Opaque" || at(t, secret, "metadata", "labels", LabelVersionId) != versionId {
 		t.Fatalf("secret %v", secret)
@@ -368,5 +368,88 @@ func TestCronJobPath_IsTheFunctionsCronJob(t *testing.T) {
 	path, err := PathOf(cron)
 	if err != nil || CronJobPath("t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90", function) != path {
 		t.Fatalf("CronJobPath %q, the template's path %q %v", CronJobPath("t-0b6f4a7e6c1d4f2a9e3b2d5c8a1f7e90", function), path, err)
+	}
+}
+
+func keyedVersion(generation int, sha256 string) FunctionVersion {
+	v := sampleVersion()
+	v.KeyGeneration, v.KeySha256 = generation, sha256
+	return v
+}
+
+var keyHash = strings.Repeat("ab", 32)
+
+func TestVersionSecret_OfAKeyedVersion_HoldsTheKeysHash_NamedAsTheKeyedRevision(t *testing.T) {
+	secret, err := VersionSecret(keyedVersion(2, keyHash), map[string]string{"LOG_LEVEL": "info"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, _ := RevisionName(functionId, versionId, 2)
+	if at(t, secret, "metadata", "name") != revision || !strings.HasSuffix(revision, "-k2") ||
+		at(t, secret, "stringData", "TITAN_KEY_SHA256") != keyHash || at(t, secret, "stringData", "LOG_LEVEL") != "info" {
+		t.Fatalf("secret %v", secret)
+	}
+}
+
+func TestVersionSecret_OfAVersionWhoseKeyWasRemoved_HasTheNewRevisionAndNoHash(t *testing.T) {
+	secret, err := VersionSecret(keyedVersion(3, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, _ := RevisionName(functionId, versionId, 3)
+	if at(t, secret, "metadata", "name") != revision {
+		t.Fatalf("secret %v", secret)
+	}
+	if _, has := secret["stringData"]; has {
+		t.Fatalf("a version without a key has no hash: %v", secret)
+	}
+}
+
+func TestVersionSecret_ACustomerValueNamedAsTheKeyHash_CannotReplaceIt(t *testing.T) {
+	secret, err := VersionSecret(keyedVersion(1, keyHash), map[string]string{"TITAN_KEY_SHA256": strings.Repeat("00", 32)})
+	if err != nil || at(t, secret, "stringData", "TITAN_KEY_SHA256") != keyHash {
+		t.Fatalf("%v %v", secret, err)
+	}
+}
+
+func TestHttpService_OfAKeyedVersion_RunsTheKeyedRevision_ReadingItsSecret(t *testing.T) {
+	service, err := HttpService(keyedVersion(2, keyHash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, _ := RevisionName(functionId, versionId, 2)
+	template := at(t, service, "spec", "template")
+	if at(t, template, "metadata", "name") != revision ||
+		at(t, template, "spec", "containers", 0, "envFrom", 0, "secretRef", "name") != revision {
+		t.Fatalf("template %v", template)
+	}
+}
+
+func TestCronJob_OfAKeyedVersion_ReadsTheKeyedRevisionsSecret(t *testing.T) {
+	cron, err := CronJob(keyedVersion(2, keyHash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, _ := RevisionName(functionId, versionId, 2)
+	container := at(t, cron, "spec", "jobTemplate", "spec", "template", "spec", "containers", 0)
+	if at(t, container, "envFrom", 0, "secretRef", "name") != revision {
+		t.Fatalf("container %v", container)
+	}
+}
+
+func TestFunctionVersion_AKeyHashThatIsNotLowerCaseHex64_OrWithoutAGeneration_IsRefused(t *testing.T) {
+	for name, v := range map[string]FunctionVersion{
+		"short":                     keyedVersion(1, "abc"),
+		"upper case":                keyedVersion(1, strings.Repeat("AB", 32)),
+		"not hex":                   keyedVersion(1, strings.Repeat("zz", 32)),
+		"hash without a generation": keyedVersion(0, keyHash),
+		"generation too high":       keyedVersion(1000, keyHash),
+	} {
+		if _, err := HttpService(v); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if _, err := HttpService(keyedVersion(3, "")); err != nil {
+		t.Errorf("a removed key: %v", err)
 	}
 }

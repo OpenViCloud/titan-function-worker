@@ -76,6 +76,15 @@ type deployPayload struct {
 	Env      map[string]string `json:"env"`
 	Secrets  []secretRef       `json:"secrets"`
 	Schedule string            `json:"schedule"`
+	// The URL's key, absent for a function that never had one: a new generation is a new revision of the version, and
+	// the hash is empty when the key was removed (titan-ops features/ovc-function/design.md#function-url).
+	Key *keyRef `json:"key"`
+}
+
+// keyRef carries the SHA-256 of the URL's key, never the key.
+type keyRef struct {
+	Generation int    `json:"generation"`
+	Sha256     string `json:"sha256"`
 }
 
 // secretRef names the variable a secret's version goes into; the payload never carries the value
@@ -168,6 +177,9 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 		TimeoutSeconds: payload.TimeoutSeconds, MaxInstances: payload.MaxInstances, Concurrency: payload.Concurrency,
 		Schedule: payload.Schedule,
 	}
+	if payload.Key != nil {
+		version.KeyGeneration, version.KeySha256 = payload.Key.Generation, payload.Key.Sha256
+	}
 	plan.version = version
 	var err error
 	if plan.namespace, err = kube.NamespaceOf(payload.TenantId); err != nil {
@@ -176,7 +188,7 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 	if plan.function, err = kube.FunctionName(payload.FunctionId); err != nil {
 		return plan, badCommand(err)
 	}
-	if plan.revision, err = kube.RevisionName(payload.FunctionId, payload.VersionId); err != nil {
+	if plan.revision, err = kube.RevisionName(payload.FunctionId, payload.VersionId, version.KeyGeneration); err != nil {
 		return plan, badCommand(err)
 	}
 	plan.tenant, err = kube.TenantNamespace(payload.TenantId,

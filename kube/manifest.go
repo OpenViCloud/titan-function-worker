@@ -184,6 +184,21 @@ type FunctionVersion struct {
 	MaxInstances   int
 	Concurrency    int
 	Schedule       string // five fields, UTC; template 3 only
+	// KeyGeneration is the generation of the URL's key (0: the function never had one) and names the revision;
+	// KeySha256 is the SHA-256 of the key the adapter asks callers for, empty when the key was removed.
+	KeyGeneration int
+	KeySha256     string
+}
+
+// KeyHashVariable is the variable of the version's Secret that locks the URL (the adapters of
+// titan-ops features/ovc-function/design.md#function-url read it); the TITAN_ prefix is the platform's.
+const KeyHashVariable = "TITAN_KEY_SHA256"
+
+func isKeyHash(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	return strings.Trim(value, "0123456789abcdef") == ""
 }
 
 func (v FunctionVersion) check() error {
@@ -192,6 +207,16 @@ func (v FunctionVersion) check() error {
 	}
 	if v.MemoryMiB <= 0 || v.TimeoutSeconds <= 0 || v.Cpu == "" {
 		return errors.New("a function version needs its memory, CPU and timeout")
+	}
+	return v.checkKey()
+}
+
+func (v FunctionVersion) checkKey() error {
+	if v.KeyGeneration < 0 || v.KeyGeneration > MaxKeyGeneration {
+		return fmt.Errorf("key generation %d is not from 0 to %d", v.KeyGeneration, MaxKeyGeneration)
+	}
+	if v.KeySha256 != "" && (v.KeyGeneration == 0 || !isKeyHash(v.KeySha256)) {
+		return errors.New("a key's hash is 64 lower-case hex digits, and a key has a generation from 1")
 	}
 	return nil
 }
@@ -242,7 +267,7 @@ func (v FunctionVersion) names() (namespace, function, revision string, err erro
 	if function, err = FunctionName(v.FunctionId); err != nil {
 		return
 	}
-	revision, err = RevisionName(v.FunctionId, v.VersionId)
+	revision, err = RevisionName(v.FunctionId, v.VersionId, v.KeyGeneration)
 	return
 }
 
@@ -491,8 +516,11 @@ func isLabelValue(value string) bool {
 // envFrom: values holds the version's environment and its secrets' values, each under its variable's name. Immutable: a
 // running revision never sees a value change, a new value is a new version
 // (titan-ops features/ovc-function/design.md#function-secrets). A version without either still has it: the revision
-// does not start without it.
+// does not start without it. A locked URL's key hash is in it too, under KeyHashVariable.
 func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) {
+	if err := v.checkKey(); err != nil {
+		return nil, err
+	}
 	namespace, _, revision, err := v.names()
 	if err != nil {
 		return nil, err
@@ -508,11 +536,14 @@ func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) 
 		"type":      "Opaque",
 		"immutable": true,
 	}
-	if len(values) > 0 {
-		data := map[string]any{}
-		for name, value := range values {
-			data[name] = value
-		}
+	data := map[string]any{}
+	for name, value := range values {
+		data[name] = value
+	}
+	if v.KeySha256 != "" {
+		data[KeyHashVariable] = v.KeySha256 // after the values: a variable of that name is the platform's
+	}
+	if len(data) > 0 {
 		secret["stringData"] = data
 	}
 	return secret, nil
