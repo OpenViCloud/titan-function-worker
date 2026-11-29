@@ -115,7 +115,7 @@ type deployPlan struct {
 	payload   deployPayload
 	namespace string
 	function  string // the Knative Service, "fn<26>"
-	revision  string // the version's revision, "fn<26>-<26>"
+	revision  string // the version's revision, "fn<26>-<26>", "-k<generation>" after a key
 	tenant    []kube.Object
 	version   kube.FunctionVersion
 	service   kube.Object
