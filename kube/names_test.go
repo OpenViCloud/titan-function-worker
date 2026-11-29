@@ -33,7 +33,7 @@ func TestFunctionName_IsFnAnd26Base32Characters_OfTheIdsBytes(t *testing.T) {
 
 func TestRevisionName_IsTheFunctionAndTheVersion(t *testing.T) {
 	function, _ := FunctionName(functionId)
-	got, err := RevisionName(functionId, versionId)
+	got, err := RevisionName(functionId, versionId, 0)
 	if err != nil || !strings.HasPrefix(got, function+"-") || len(got) != 28+1+26 {
 		t.Fatalf("%q %v", got, err)
 	}
@@ -94,6 +94,22 @@ func TestNames_OfAnIdThatIsNotAUuid_AreRefused(t *testing.T) {
 		}
 		if _, err := (Pull{NameId: bad, Attempt: "r-1"}).PodName("a", 1); err == nil {
 			t.Errorf("pull pod of %q", bad)
+		}
+	}
+}
+
+// A new key is a new revision of the same version, so Knative takes it (a template that keeps its name is fixed).
+func TestRevisionName_AKeyGenerationIsItsSuffix_UpToAThousandMinusOne_AndStaysWithinAKubernetesName(t *testing.T) {
+	base, _ := RevisionName(functionId, versionId, 0)
+	for generation, want := range map[int]string{1: "-k1", 42: "-k42", 999: "-k999"} {
+		got, err := RevisionName(functionId, versionId, generation)
+		if err != nil || got != base+want || len(got) > 63 {
+			t.Errorf("generation %d: %q %v", generation, got, err)
+		}
+	}
+	for _, generation := range []int{-1, 1000} {
+		if got, err := RevisionName(functionId, versionId, generation); err == nil {
+			t.Errorf("generation %d: %q, want an error", generation, got)
 		}
 	}
 }

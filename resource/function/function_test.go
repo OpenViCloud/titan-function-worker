@@ -244,7 +244,7 @@ func deletePayloadOf() map[string]any {
 func names(t *testing.T, version string) (function, revision string) {
 	t.Helper()
 	function, _ = kube.FunctionName(functionId)
-	revision, err := kube.RevisionName(functionId, version)
+	revision, err := kube.RevisionName(functionId, version, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -903,5 +903,131 @@ func TestReconcile_ARowWithoutItsDesiredState_ReadsNoCronJob(t *testing.T) {
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
 		t.Fatalf("sent %v", sent)
+	}
+}
+
+func withKey(payload map[string]any, generation int, sha256 string) map[string]any {
+	payload["key"] = map[string]any{"generation": generation, "sha256": sha256}
+	return payload
+}
+
+var keySha = strings.Repeat("cd", 32)
+
+func revisionNamed(t *testing.T, version string, generation int) string {
+	t.Helper()
+	revision, err := kube.RevisionName(functionId, version, generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return revision
+}
+
+func TestDeploy_AKeyedVersion_AppliesTheKeyedRevisionAndItsSecretWithTheHash_AndEndsDone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	payload := withKey(deployPayloadOf(versionId), 2, keySha)
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	revision := revisionNamed(t, versionId, 2)
+	secret := cluster.appliedOf("Secret")[0]
+	if secret["metadata"].(map[string]any)["name"] != revision || secret["stringData"].(map[string]any)["TITAN_KEY_SHA256"] != keySha {
+		t.Fatalf("secret %v", secret)
+	}
+	service := cluster.appliedOf("Service")[0]
+	if name := service["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["name"]; name != revision {
+		t.Fatalf("template %v, want %s", name, revision)
+	}
+	if ends := cp.RequestsTo("PATCH " + requestPath); len(ends) != 1 || !strings.Contains(ends[0].Body, `"Done"`) {
+		t.Fatalf("request ends %v", ends)
+	}
+}
+
+// Rotation: the version the Service serves, asked again with another key, is a new revision and is applied.
+func TestDeploy_TheRunningVersionWithANewKey_AppliesTheNewRevision_NotNothing(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	function, _ := names(t, versionId)
+	old := revisionNamed(t, versionId, 1)
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, TemplateRevision: old, LatestReadyRevision: old, LatestCreatedRevision: old}
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", withKey(deployPayloadOf(versionId), 2, keySha), 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	service := cluster.appliedOf("Service")
+	if len(service) != 1 || service[0]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["name"] != revisionNamed(t, versionId, 2) {
+		t.Fatalf("applied %s", cluster.appliedKinds())
+	}
+}
+
+func TestDeploy_ARemovedKey_AppliesTheNewRevisionWithoutTheHash(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", withKey(deployPayloadOf(versionId), 3, ""), 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	secret := cluster.appliedOf("Secret")[0]
+	if secret["metadata"].(map[string]any)["name"] != revisionNamed(t, versionId, 3) {
+		t.Fatalf("secret %v", secret)
+	}
+	if _, has := secret["stringData"]; has {
+		t.Fatalf("no key, no hash: %v", secret)
+	}
+}
+
+func TestDeploy_APayloadWithoutAKey_IsAPublicFunction_OnTheRevisionWithoutASuffix(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	for _, payload := range []map[string]any{deployPayloadOf(versionId), withKey(deployPayloadOf(versionId), 0, "")} {
+		cluster.applied = nil
+		if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+			t.Fatal(err)
+		}
+		if name := cluster.appliedOf("Secret")[0]["metadata"].(map[string]any)["name"]; name != revisionNamed(t, versionId, 0) {
+			t.Fatalf("secret %v", name)
+		}
+	}
+}
+
+func TestDeploy_AKeyItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T) {
+	cases := map[string]map[string]any{
+		"a hash without a generation": withKey(deployPayloadOf(versionId), 0, keySha),
+		"a negative generation":       withKey(deployPayloadOf(versionId), -1, ""),
+		"a generation over 999":       withKey(deployPayloadOf(versionId), 1000, keySha),
+		"a short hash":                withKey(deployPayloadOf(versionId), 1, "abc"),
+		"an upper-case hash":          withKey(deployPayloadOf(versionId), 1, strings.Repeat("AB", 32)),
+	}
+	for name, payload := range cases {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
+		if err == nil || command.IsRetryable(err) || len(cluster.applied) != 0 || len(cp.Requests()) != 0 {
+			t.Errorf("%s: err %v, applied %d, requests %v", name, err, len(cluster.applied), cp.Requests())
+		}
+	}
+}
+
+func TestDeploy_TheKeyHash_IsNotInTheLog(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	logger, logs := testsupport.NewLogCapture(t)
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", withKey(deployPayloadOf(versionId), 1, keySha), 1), logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs.All()) == 0 {
+		t.Fatal("no log line captured: the test would pass for nothing")
+	}
+	for _, record := range logs.All() {
+		if line, _ := json.Marshal(record); strings.Contains(string(line), keySha) {
+			t.Fatalf("log line %s", line)
+		}
 	}
 }

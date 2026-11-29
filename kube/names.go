@@ -4,6 +4,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -64,8 +65,17 @@ func FunctionName(functionId string) (string, error) {
 	return "fn" + encoded, nil
 }
 
-// RevisionName is the Knative revision of one function version, "fn<26>-<26>", and the name of the version's Secret.
-func RevisionName(functionId, versionId string) (string, error) {
+// MaxKeyGeneration keeps a keyed revision's name within the 63 characters of a Kubernetes name: "fn<26>-<26>-k999".
+const MaxKeyGeneration = 999
+
+// RevisionName is the Knative revision of one function version, "fn<26>-<26>", and the name of the version's Secret. A
+// function whose URL has had a key carries the key's generation, "fn<26>-<26>-k<generation>": a new key is a new
+// revision of the same version, and a revision's name is fixed once Knative has it
+// (titan-ops features/ovc-function/design.md#function-url). Generation 0 is a function that never had a key.
+func RevisionName(functionId, versionId string, keyGeneration int) (string, error) {
+	if keyGeneration < 0 || keyGeneration > MaxKeyGeneration {
+		return "", fmt.Errorf("key generation %d is not from 0 to %d", keyGeneration, MaxKeyGeneration)
+	}
 	function, err := FunctionName(functionId)
 	if err != nil {
 		return "", err
@@ -74,7 +84,11 @@ func RevisionName(functionId, versionId string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return function + "-" + version, nil
+	name := function + "-" + version
+	if keyGeneration > 0 {
+		name += "-k" + strconv.Itoa(keyGeneration)
+	}
+	return name, nil
 }
 
 // IsPinned says whether image is a registry, a repository and a digest and nothing else,

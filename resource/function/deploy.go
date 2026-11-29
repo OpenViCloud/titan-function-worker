@@ -76,6 +76,15 @@ type deployPayload struct {
 	Env      map[string]string `json:"env"`
 	Secrets  []secretRef       `json:"secrets"`
 	Schedule string            `json:"schedule"`
+	// The URL's key, absent for a function that never had one: a new generation is a new revision of the version, and
+	// the hash is empty when the key was removed (titan-ops features/ovc-function/design.md#function-url).
+	Key *keyRef `json:"key"`
+}
+
+// keyRef carries the SHA-256 of the URL's key, never the key.
+type keyRef struct {
+	Generation int    `json:"generation"`
+	Sha256     string `json:"sha256"`
 }
 
 // secretRef names the variable a secret's version goes into; the payload never carries the value
@@ -106,7 +115,7 @@ type deployPlan struct {
 	payload   deployPayload
 	namespace string
 	function  string // the Knative Service, "fn<26>"
-	revision  string // the version's revision, "fn<26>-<26>"
+	revision  string // the version's revision, "fn<26>-<26>", "-k<generation>" after a key
 	tenant    []kube.Object
 	version   kube.FunctionVersion
 	service   kube.Object
@@ -114,11 +123,11 @@ type deployPlan struct {
 }
 
 // Deploy makes a version the one the function's Knative Service serves: the tenant's namespace, the function image on
-// every Ready node, the version's Secret with its environment and secret values, then template 2 unless the Service's
+// every Ready node, the version's Secret with its environment, secret values and key hash, then template 2 unless the Service's
 // template already names the version's revision; once its revision is Ready and the Service's latest ready revision,
 // the version's CronJob (template 3) when it has a schedule, or no CronJob when it has none, then Done. A CronJob it
 // applies for a Service that is cluster-local (a suspended tenant's) is suspended as well. Deploying an older version
-// applies that version's templates again: Knative goes back to its revision
+// serves that version again, under the function's current key generation
 // (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
 	cp        *controlplane.Client
@@ -168,6 +177,9 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 		TimeoutSeconds: payload.TimeoutSeconds, MaxInstances: payload.MaxInstances, Concurrency: payload.Concurrency,
 		Schedule: payload.Schedule,
 	}
+	if payload.Key != nil {
+		version.KeyGeneration, version.KeySha256 = payload.Key.Generation, payload.Key.Sha256
+	}
 	plan.version = version
 	var err error
 	if plan.namespace, err = kube.NamespaceOf(payload.TenantId); err != nil {
@@ -176,7 +188,7 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 	if plan.function, err = kube.FunctionName(payload.FunctionId); err != nil {
 		return plan, badCommand(err)
 	}
-	if plan.revision, err = kube.RevisionName(payload.FunctionId, payload.VersionId); err != nil {
+	if plan.revision, err = kube.RevisionName(payload.FunctionId, payload.VersionId, version.KeyGeneration); err != nil {
 		return plan, badCommand(err)
 	}
 	plan.tenant, err = kube.TenantNamespace(payload.TenantId,
@@ -239,8 +251,8 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	if err != nil {
 		return fmt.Errorf("read the function's Knative Service: %w", err)
 	}
-	// A version is immutable, so a Service whose template already names its revision asks for nothing this apply would
-	// change, for the same templates: Knative's webhook refuses that template applied again, since it differs from the
+	// A revision (a version at one key generation) is immutable, so a Service whose template already names it asks for
+	// nothing this apply would change, for the same templates: Knative's webhook refuses that template applied again, since it differs from the
 	// one Knative defaulted.
 	if !current.Exists || current.TemplateRevision != plan.revision {
 		if err := d.cluster.Apply(ctx, plan.service); err != nil {
