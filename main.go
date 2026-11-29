@@ -22,6 +22,7 @@ import (
 	"github.com/OpenViCloud/titan-function-worker/loop/reconcile"
 	"github.com/OpenViCloud/titan-function-worker/resource/function"
 	"github.com/OpenViCloud/titan-function-worker/resource/runtime"
+	"github.com/OpenViCloud/titan-function-worker/victorialogs"
 )
 
 const (
@@ -31,6 +32,8 @@ const (
 	functionDeployTimeout = 15 * time.Minute
 	// Deleting a Knative Service is one call; Knative removes its revisions in the background.
 	functionDeleteTimeout = 2 * time.Minute
+	// A suspend or a resume is two reads and two applies.
+	functionSuspensionTimeout = 2 * time.Minute
 	// How often a sync, a deploy or a delete reads the cluster while it waits.
 	pollEvery = 2 * time.Second
 )
@@ -61,6 +64,11 @@ func main() {
 		command.NewLoop(cp, routes(cp, cluster, loaded), loaded.pollInterval, logger),
 		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster), loaded.reconcileInterval, logger),
 	}
+	// Its own interval: a run's Job may be gone a minute after it failed (template 3 keeps one failed run).
+	if loaded.logs != nil {
+		store := victorialogs.New(loaded.logs.url, loaded.logs.username, loaded.logs.password, &http.Client{Timeout: 30 * time.Second})
+		running = append(running, reconcile.NewRunner(cp, loaded.clusterId, runLoggers(cluster, store), loaded.runsInterval, logger))
+	}
 	health := healthServer(loaded.healthAddr)
 
 	var stopped sync.WaitGroup
@@ -75,7 +83,7 @@ func main() {
 		}
 	}()
 	logger.Info("function-worker started", "controlPlane", loaded.cpBaseUrl, "clusterId", loaded.clusterId,
-		"pollInterval", loaded.pollInterval, "reconcileInterval", loaded.reconcileInterval)
+		"pollInterval", loaded.pollInterval, "reconcileInterval", loaded.reconcileInterval, "logsRuns", loaded.logs != nil)
 
 	<-ctx.Done()
 	logger.Info("shutting down")
@@ -92,6 +100,17 @@ func routes(cp *controlplane.Client, cluster function.Cluster, loaded config) ma
 		"function-runtime.sync": {Handler: runtime.NewSync(cp, cluster, loaded.clusterId, pollEvery), Timeout: runtimeSyncTimeout},
 		"function.deploy":       {Handler: function.NewDeploy(cp, cluster, loaded.clusterId, loaded.network, pollEvery), Timeout: functionDeployTimeout},
 		"function.delete":       {Handler: function.NewDelete(cp, cluster, loaded.clusterId, pollEvery), Timeout: functionDeleteTimeout},
+		"function.suspend":      {Handler: function.NewSuspend(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
+		"function.resume":       {Handler: function.NewResume(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
+	}
+}
+
+// runLoggers: the one kind of the runs' runner, which writes into the log store, not to the control plane.
+func runLoggers(cluster *kube.Client, store *victorialogs.Client) []reconcile.Kind {
+	return []reconcile.Kind{
+		{Name: "function-runs", Reconcile: func(ctx context.Context, _ *controlplane.Client, _ string, logger *slog.Logger) error {
+			return function.LogRuns(ctx, cluster, store, logger)
+		}},
 	}
 }
 

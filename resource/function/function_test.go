@@ -35,6 +35,9 @@ type fakeCluster struct {
 	nodes           []kube.Node
 	pods            map[string]kube.PodState
 	services        map[string]kube.ServiceState // by "namespace/name"
+	crons           map[string]kube.CronJobState // by "namespace/function"
+	cronErr         error
+	managers        []string // the field manager of each apply, in order
 	revisions       map[string]kube.RevisionState
 	revisionOnApply kube.RevisionState
 	serviceErr      error
@@ -49,7 +52,8 @@ type fakeCluster struct {
 
 func newFakeCluster(names ...string) *fakeCluster {
 	cluster := &fakeCluster{
-		pods: map[string]kube.PodState{}, services: map[string]kube.ServiceState{}, revisions: map[string]kube.RevisionState{},
+		pods: map[string]kube.PodState{}, services: map[string]kube.ServiceState{}, crons: map[string]kube.CronJobState{},
+		revisions:       map[string]kube.RevisionState{},
 		revisionOnApply: kube.RevisionState{Exists: true, Ready: "True"}, deleted: map[string]int{},
 	}
 	for _, name := range names {
@@ -64,13 +68,42 @@ func (c *fakeCluster) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
 }
 
 func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
+	return c.ApplyAs(ctx, object, kube.FieldManager)
+}
+
+// ApplyAs as the suspension sets only what it owns: the Service's visibility, the CronJob's suspend.
+func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager string) error {
 	if err := c.applyErr[object["kind"].(string)]; err != nil {
 		return err
 	}
 	c.applied = append(c.applied, object)
+	c.managers = append(c.managers, manager)
 	metadata := object["metadata"].(map[string]any)
 	spec, _ := object["spec"].(map[string]any)
+	if manager == kube.FieldManagerSuspension {
+		name := metadata["name"].(string)
+		switch object["kind"] {
+		case "Service":
+			key := metadata["namespace"].(string) + "/" + name
+			service := c.services[key]
+			labels, _ := metadata["labels"].(map[string]any)
+			service.ClusterLocal = labels[kube.LabelVisibility] == kube.VisibilityClusterLocal
+			c.services[key] = service
+		case "CronJob":
+			key := metadata["namespace"].(string) + "/" + strings.TrimSuffix(name, "-cron")
+			cron := c.crons[key]
+			cron.Suspend = spec["suspend"].(bool)
+			c.crons[key] = cron
+		}
+		return nil
+	}
 	switch object["kind"] {
+	case "CronJob":
+		key := metadata["namespace"].(string) + "/" + strings.TrimSuffix(metadata["name"].(string), "-cron")
+		cron := c.crons[key]
+		labels := spec["jobTemplate"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["labels"].(map[string]any)
+		cron.Exists, cron.Schedule, cron.VersionId = true, spec["schedule"].(string), labels[kube.LabelVersionId].(string)
+		c.crons[key] = cron
 	case "Pod":
 		node := spec["nodeName"].(string)
 		for _, n := range c.nodes {
@@ -107,8 +140,21 @@ func (c *fakeCluster) DeleteSecrets(ctx context.Context, namespace, labelSelecto
 	return nil
 }
 
+func (c *fakeCluster) CronJob(ctx context.Context, namespace, function string) (kube.CronJobState, error) {
+	if c.cronErr != nil {
+		return kube.CronJobState{}, c.cronErr
+	}
+	return c.crons[namespace+"/"+function], nil
+}
+
 func (c *fakeCluster) Delete(ctx context.Context, path string) error {
 	c.deletes = append(c.deletes, "delete "+path)
+	for key := range c.crons {
+		namespace, function, _ := strings.Cut(key, "/")
+		if strings.HasPrefix(path, kube.CronJobPath(namespace, function)) {
+			delete(c.crons, key)
+		}
+	}
 	for key := range c.services {
 		namespace, name, _ := strings.Cut(key, "/")
 		if kube.KnativeServicePath(namespace, name) == path && !c.stays {
@@ -738,5 +784,83 @@ func TestDeploy_ASecretEntryWithoutItsVariableSecretOrVersion_OrAVariableInBoth_
 		if !errors.As(err, &bad) || len(cluster.applied) != 0 || len(cp.Requests()) != 0 {
 			t.Errorf("%s: err %v, applied %s, requests %v", name, err, cluster.appliedKinds(), cp.Requests())
 		}
+	}
+}
+
+// A row with what the function should be on the cluster: its CronJob and its Service's visibility must match it, or the
+// function is not there as Titan made it, and the control plane is told it is not found.
+func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenItsCronJobOrVisibilityDrifted(t *testing.T) {
+	desired := func(schedule string, suspended bool) string {
+		raw, _ := json.Marshal(map[string]any{"versionId": versionId, "schedule": schedule, "suspended": suspended})
+		return string(raw)
+	}
+	function, _ := names(t, versionId)
+	cron := kube.CronJobState{Exists: true, Schedule: "*/5 * * * *", VersionId: versionId}
+	for name, test := range map[string]struct {
+		recorded string
+		desired  string
+		cron     kube.CronJobState
+		local    bool
+		sent     string // "" when nothing is sent
+		drift    string
+	}{
+		"as made":                 {"Exists", desired("*/5 * * * *", false), cron, false, "", ""},
+		"no schedule, no cron":    {"Exists", desired("", false), kube.CronJobState{}, false, "", ""},
+		"cron deleted":            {"Exists", desired("*/5 * * * *", false), kube.CronJobState{}, false, `{"exists":false}`, "cronJob"},
+		"schedule edited":         {"Exists", desired("*/5 * * * *", false), kube.CronJobState{Exists: true, Schedule: "* * * * *", VersionId: versionId}, false, `{"exists":false}`, "cronJob"},
+		"another version":         {"Exists", desired("*/5 * * * *", false), kube.CronJobState{Exists: true, Schedule: "*/5 * * * *", VersionId: olderId}, false, `{"exists":false}`, "cronJob"},
+		"cron resumed by hand":    {"Exists", desired("*/5 * * * *", true), cron, true, `{"exists":false}`, "cronJob"},
+		"a cron with no schedule": {"Exists", desired("", false), cron, false, `{"exists":false}`, "cronJob"},
+		"made public by hand":     {"Exists", desired("", true), kube.CronJobState{}, false, `{"exists":false}`, "visibility"},
+		"suspended, as made":      {"Exists", desired("*/5 * * * *", true), kube.CronJobState{Exists: true, Schedule: "*/5 * * * *", VersionId: versionId, Suspend: true}, true, "", ""},
+		"repaired":                {"NotFound", desired("*/5 * * * *", false), cron, false, `{"exists":true}`, ""},
+		"service deleted":         {"Exists", desired("*/5 * * * *", false), cron, false, `{"exists":false}`, ""},
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cp.Respond(http.MethodGet, reconcilePath, http.StatusOK,
+			`[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"`+test.recorded+`","desired":`+test.desired+`}]`)
+		cluster := newFakeCluster("a")
+		if name != "service deleted" {
+			cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, ClusterLocal: test.local}
+		}
+		cluster.crons[namespace+"/"+function] = test.cron
+		logger, logs := testsupport.NewLogCapture(t)
+
+		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+			t.Fatal(err)
+		}
+
+		sent := cp.RequestsTo("PATCH /internal/functions/")
+		if test.sent == "" {
+			if len(sent) != 0 {
+				t.Errorf("%s: sent %v", name, sent)
+			}
+			continue
+		}
+		if len(sent) != 1 || sent[0].Body != test.sent {
+			t.Errorf("%s: sent %v, want %s", name, sent, test.sent)
+			continue
+		}
+		if records := logs.Records("reconcile report sent"); len(records) != 1 || (test.drift != "" && records[0]["drift"] != test.drift) {
+			t.Errorf("%s: log %v", name, records)
+		}
+	}
+}
+
+// Without the desired state (a control plane before it, or an operation that waits on the function) the reconciler
+// reads the Service alone: a CronJob the operation is changing is not drift.
+func TestReconcile_ARowWithoutItsDesiredState_ReadsNoCronJob(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK, `[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"Exists"}]`)
+	cluster := newFakeCluster("a")
+	function, _ := names(t, versionId)
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true}
+	cluster.cronErr = errors.New("a read of the CronJob")
+
+	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
+		t.Fatalf("sent %v", sent)
 	}
 }

@@ -18,7 +18,14 @@ type config struct {
 	healthAddr        string
 	pollInterval      time.Duration
 	reconcileInterval time.Duration
+	runsInterval      time.Duration
 	network           kube.ClusterNetwork
+	// The function cluster's log store; nil when the worker writes no run's stop.
+	logs *logStore
+}
+
+type logStore struct {
+	url, username, password string
 }
 
 // loadConfig reads the environment through lookup. The control plane and the cluster the worker runs in are required:
@@ -44,10 +51,29 @@ func loadConfig(lookup func(string) string) (config, error) {
 	if loaded.reconcileInterval, err = durationOr(lookup, "RECONCILE_INTERVAL", 2*time.Minute); err != nil {
 		return config{}, err
 	}
+	if loaded.runsInterval, err = durationOr(lookup, "RUNS_INTERVAL", 30*time.Second); err != nil {
+		return config{}, err
+	}
 	if loaded.network, err = clusterNetwork(lookup); err != nil {
 		return config{}, err
 	}
+	if loaded.logs, err = logStoreOf(lookup); err != nil {
+		return config{}, err
+	}
 	return loaded, nil
+}
+
+// logStoreOf reads the log store, all three variables or none: half of it would leave the lines unwritten without a
+// word.
+func logStoreOf(lookup func(string) string) (*logStore, error) {
+	store := logStore{url: lookup("VICTORIALOGS_URL"), username: lookup("VICTORIALOGS_USERNAME"), password: lookup("VICTORIALOGS_PASSWORD")}
+	if store == (logStore{}) {
+		return nil, nil
+	}
+	if store.url == "" || store.username == "" || store.password == "" {
+		return nil, errors.New("VICTORIALOGS_URL, VICTORIALOGS_USERNAME and VICTORIALOGS_PASSWORD go together: set all three, or none")
+	}
+	return &store, nil
 }
 
 // clusterNetwork reads the ranges a tenant's pod may not reach (titan-ops features/ovc-function/design.md#k8s-templates).

@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-// FieldManager owns every field the worker applies: a second apply of the same object by the worker is no change.
+// FieldManager owns every field the worker applies but what a suspension sets (FieldManagerSuspension): a second apply of
+// the same object by the worker is no change.
 const FieldManager = "titan-function-worker"
 
 const (
@@ -95,6 +96,12 @@ func IsNotFound(err error) bool {
 // Apply writes object by server-side apply: it is created when missing, and the fields the worker owns are set to what
 // object says. A repeat of the same object changes nothing.
 func (c *Client) Apply(ctx context.Context, object Object) error {
+	return c.ApplyAs(ctx, object, FieldManager)
+}
+
+// ApplyAs is Apply under another field manager, which owns only what object holds: what the worker applies as
+// FieldManager stays.
+func (c *Client) ApplyAs(ctx context.Context, object Object, manager string) error {
 	path, err := PathOf(object)
 	if err != nil {
 		return err
@@ -103,7 +110,7 @@ func (c *Client) Apply(ctx context.Context, object Object) error {
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", path, err)
 	}
-	query := url.Values{"fieldManager": {FieldManager}, "force": {"true"}}
+	query := url.Values{"fieldManager": {manager}, "force": {"true"}}
 	_, err = c.send(ctx, http.MethodPatch, path+"?"+query.Encode(), "application/apply-patch+yaml", body)
 	return err
 }

@@ -308,6 +308,11 @@ func CronJob(v FunctionVersion) (Object, error) {
 	functionLabels, versionLabels := v.labels()
 	container := v.container("cron", revision)
 	container["name"] = "function"
+	// Each run's Job: the worker lists its runs by the manager label and names a run's version from it.
+	jobLabels := map[string]any{LabelManagedBy: FieldManager}
+	for key, value := range versionLabels {
+		jobLabels[key] = value
+	}
 	return Object{
 		"apiVersion": "batch/v1", "kind": "CronJob",
 		"metadata": map[string]any{"name": function + "-cron", "namespace": namespace, "labels": functionLabels},
@@ -318,7 +323,7 @@ func CronJob(v FunctionVersion) (Object, error) {
 			"startingDeadlineSeconds":    60,
 			"successfulJobsHistoryLimit": 1,
 			"failedJobsHistoryLimit":     1,
-			"jobTemplate": map[string]any{"spec": map[string]any{
+			"jobTemplate": map[string]any{"metadata": map[string]any{"labels": jobLabels}, "spec": map[string]any{
 				"backoffLimit":            0,
 				"activeDeadlineSeconds":   v.TimeoutSeconds,
 				"ttlSecondsAfterFinished": 300,
@@ -513,7 +518,7 @@ func VersionSecret(v FunctionVersion, values map[string]string) (Object, error) 
 	return secret, nil
 }
 
-// CronJobPath is the API path of a function's CronJob (template 3) in namespace, to delete it.
+// CronJobPath is the API path of a function's CronJob (template 3) in namespace, to read or delete it.
 func CronJobPath(namespace, function string) string {
 	return "/apis/batch/v1/namespaces/" + url.PathEscape(namespace) + "/cronjobs/" + url.PathEscape(function+"-cron")
 }
