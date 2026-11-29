@@ -210,6 +210,12 @@ func TestCronJob_IsTemplate3(t *testing.T) {
 		at(t, cron, "spec", "jobTemplate", "spec", "activeDeadlineSeconds") != 30 || at(t, pod, "metadata", "labels", LabelVersionId) != versionId {
 		t.Fatalf("cron %v", cron)
 	}
+	// Each run's Job carries the labels, so the worker finds its runs with one selector and names the run's version.
+	job := at(t, cron, "spec", "jobTemplate", "metadata", "labels")
+	if at(t, job, LabelManagedBy) != FieldManager || at(t, job, LabelFunctionId) != functionId || at(t, job, LabelVersionId) != versionId ||
+		at(t, job, LabelTenantId) != tenantId {
+		t.Fatalf("job labels %v", job)
+	}
 }
 
 func TestTemplates2And3_RefuseAnImageNotPinned_AndAScheduleNotOfFiveFields(t *testing.T) {

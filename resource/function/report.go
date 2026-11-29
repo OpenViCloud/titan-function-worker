@@ -1,5 +1,6 @@
-// Package function runs function.deploy — a version of a function made the one its Knative Service serves — and
-// function.delete, and the cluster's function reconciler (titan-ops features/ovc-function/design.md#function-lifecycle).
+// Package function runs function.deploy — a version of a function made the one its Knative Service serves —,
+// function.delete, function.suspend and function.resume, the cluster's function reconciler, and the line in a function's
+// log of each cron run stopped at its timeout (titan-ops features/ovc-function/design.md#function-lifecycle).
 package function
 
 import (
@@ -11,16 +12,18 @@ import (
 
 // The fixed reasons of a give-up, one per cause an operator acts on differently; the raw error goes to the detail.
 const (
-	reasonNotDeployed = "The function version could not be deployed onto the cluster."
-	reasonNotReady    = "The function version's revision did not become ready."
-	reasonNotDeleted  = "The function is still on the cluster."
-	reasonRefused     = "The cluster's API server refused a request of the worker."
-	reasonBadCommand  = "The function command is not one this worker can run."
+	reasonNotDeployed  = "The function version could not be deployed onto the cluster."
+	reasonNotReady     = "The function version's revision did not become ready."
+	reasonNotDeleted   = "The function is still on the cluster."
+	reasonNotSuspended = "The function could not be taken off the public gateway or its schedule stopped."
+	reasonNotResumed   = "The function could not be put back on the public gateway or its schedule resumed."
+	reasonRefused      = "The cluster's API server refused a request of the worker."
+	reasonBadCommand   = "The function command is not one this worker can run."
 )
 
 // RequestEnd is the body of PATCH /internal/functions/{functionId}/requests/{requestId}: the report that ends the
 // request a command carries (titan-ops architecture/resource-lifecycle.md#callback-routes). A deploy's Done carries the
-// function's Knative Service name as externalId; a delete's Done carries none.
+// function's Knative Service name as externalId; a delete's, a suspend's and a resume's Done carry none.
 type RequestEnd struct {
 	Outcome    string `json:"outcome"`
 	ExternalId string `json:"externalId,omitempty"`
@@ -40,8 +43,9 @@ func endRequest(ctx context.Context, cp *controlplane.Client, functionId, reques
 	return cp.Patch(ctx, controlplane.RequestPath(functionPath(functionId), requestId), end)
 }
 
-// ObservationBody is the body of PATCH /internal/functions/{functionId}/observation: whether the function's Knative
-// Service is in its tenant's namespace.
+// ObservationBody is the body of PATCH /internal/functions/{functionId}/observation: whether the function is in its
+// tenant's namespace as Titan made it: its Knative Service, and, when the control plane sent what it should be, its
+// CronJob and its visibility.
 type ObservationBody struct {
 	Exists bool `json:"exists"`
 }

@@ -14,6 +14,14 @@
     "concurrencyPolicy": "Forbid",
     "failedJobsHistoryLimit": 1,
     "jobTemplate": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/managed-by": "titan-function-worker",
+          "titan/function-id": "5f0e6b2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+          "titan/tenant-id": "0b6f4a7e-6c1d-4f2a-9e3b-2d5c8a1f7e90",
+          "titan/version-id": "a1b2c3d4-e5f6-4789-8abc-def012345678"
+        }
+      },
       "spec": {
         "activeDeadlineSeconds": 30,
         "backoffLimit": 0,

@@ -144,3 +144,44 @@ func TestIsFunctionKind_IsThePrefixOfTheFunctionService(t *testing.T) {
 		}
 	}
 }
+
+// The log store is optional: without it the worker runs every command and writes no run's stop. Half of it set is a
+// mistake that would leave the lines unwritten without a word, so it stops the worker.
+func TestLoadConfig_TheLogStore_IsAllOrNothing(t *testing.T) {
+	loaded, err := loadConfig(lookupFrom(required()))
+	if err != nil || loaded.logs != nil {
+		t.Fatalf("without a store: err %v, logs %+v", err, loaded.logs)
+	}
+
+	values := required()
+	values["VICTORIALOGS_URL"], values["VICTORIALOGS_USERNAME"], values["VICTORIALOGS_PASSWORD"] = "http://127.0.0.1:9428", "titan", "p"
+	values["RUNS_INTERVAL"] = "10s"
+	loaded, err = loadConfig(lookupFrom(values))
+	if err != nil || loaded.logs == nil || *loaded.logs != (logStore{url: "http://127.0.0.1:9428", username: "titan", password: "p"}) ||
+		loaded.runsInterval != 10*time.Second {
+		t.Fatalf("err %v, config %+v", err, loaded)
+	}
+	if loaded, _ := loadConfig(lookupFrom(required())); loaded.runsInterval != 30*time.Second {
+		t.Fatalf("runs interval %s", loaded.runsInterval)
+	}
+
+	for _, missing := range []string{"VICTORIALOGS_URL", "VICTORIALOGS_USERNAME", "VICTORIALOGS_PASSWORD"} {
+		partial := map[string]string{}
+		for key, value := range values {
+			partial[key] = value
+		}
+		delete(partial, missing)
+		if _, err := loadConfig(lookupFrom(partial)); err == nil || !strings.Contains(err.Error(), "VICTORIALOGS_") || strings.Contains(err.Error(), "p\"") {
+			t.Errorf("without %s: err %v", missing, err)
+		}
+	}
+}
+
+func TestRoutes_SuspendAndResume_AreRoutedWithATimeout(t *testing.T) {
+	routes := routes(nil, nil, config{})
+	for _, kind := range []string{"function.suspend", "function.resume"} {
+		if route, found := routes[kind]; !found || route.Timeout <= 0 {
+			t.Errorf("%s: %+v", kind, route)
+		}
+	}
+}

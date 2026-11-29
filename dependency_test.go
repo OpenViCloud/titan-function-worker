@@ -12,14 +12,15 @@ import (
 const modulePath = "github.com/OpenViCloud/titan-function-worker"
 
 // Each package belongs to one role, named by its first directory (titan-ops architecture/worker-structure.md#worker-layout).
-// main wires everything · loop runs the work and knows no resource · resource holds one resource each · kube and
-// controlplane talk to the outside and know neither loop nor resource.
+// main wires everything · loop runs the work and knows no resource · resource holds one resource each · kube,
+// controlplane and victorialogs talk to the outside and know neither loop nor resource.
 var allowedGroupEdges = map[string][]string{
-	"main":         {"loop", "resource", "kube", "controlplane"},
+	"main":         {"loop", "resource", "kube", "controlplane", "victorialogs"},
 	"loop":         {"kube", "controlplane"},
-	"resource":     {"loop", "resource", "kube", "controlplane"},
+	"resource":     {"loop", "resource", "kube", "controlplane", "victorialogs"},
 	"kube":         {},
 	"controlplane": {},
+	"victorialogs": {},
 	"testsupport":  {"kube", "controlplane"},
 }
 

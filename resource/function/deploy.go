@@ -14,11 +14,13 @@ import (
 	"github.com/OpenViCloud/titan-function-worker/resource/runtime"
 )
 
-// Cluster is what a deploy, a delete and the reconciler need of the API server: the pull of the function image, and
-// the function's objects in its tenant's namespace.
+// Cluster is what a deploy, a delete, a suspension and the reconciler need of the API server: the pull of the function
+// image, and the function's objects in its tenant's namespace.
 type Cluster interface {
 	runtime.PullCluster
+	ApplyAs(ctx context.Context, object kube.Object, manager string) error
 	KnativeService(ctx context.Context, namespace, name string) (kube.ServiceState, error)
+	CronJob(ctx context.Context, namespace, function string) (kube.CronJobState, error)
 	Revision(ctx context.Context, namespace, name string) (kube.RevisionState, error)
 	Delete(ctx context.Context, path string) error
 	DeleteSecrets(ctx context.Context, namespace, labelSelector string) error
@@ -235,13 +237,21 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 		return fmt.Errorf("apply the function's Knative Service: %w", err)
 	}
 	logger.Info("waiting for the revision", "revision", plan.revision)
-	if err := d.waitReady(ctx, plan); err != nil {
+	service, err := d.waitReady(ctx, plan)
+	if err != nil {
 		return err
 	}
 	// After the revision is Ready: a deploy that fails leaves the schedule of the version before it.
 	if plan.cron != nil {
 		if err := d.cluster.Apply(ctx, plan.cron); err != nil {
 			return fmt.Errorf("apply the function's CronJob: %w", err)
+		}
+		// A suspended tenant's Service keeps its visibility through the apply; a CronJob this apply made has no
+		// suspend yet.
+		if service.ClusterLocal {
+			if err := d.cluster.ApplyAs(ctx, kube.CronJobSuspension(plan.namespace, plan.function, true), kube.FieldManagerSuspension); err != nil {
+				return fmt.Errorf("suspend the function's CronJob: %w", err)
+			}
 		}
 	} else if err := d.cluster.Delete(ctx, cronJobDeletePath(plan.namespace, plan.function)); err != nil {
 		return fmt.Errorf("delete the function's CronJob: %w", err)
@@ -291,28 +301,28 @@ func cronJobDeletePath(namespace, function string) string {
 }
 
 // waitReady waits for the version's revision to be Ready and the Service's latest ready revision: until then the
-// Service still serves the version before it.
-func (d *Deploy) waitReady(ctx context.Context, plan deployPlan) error {
+// Service still serves the version before it. It returns the Service as last read.
+func (d *Deploy) waitReady(ctx context.Context, plan deployPlan) (kube.ServiceState, error) {
 	for {
 		revision, err := d.cluster.Revision(ctx, plan.namespace, plan.revision)
 		if err != nil {
-			return fmt.Errorf("read the revision %s: %w", plan.revision, err)
+			return kube.ServiceState{}, fmt.Errorf("read the revision %s: %w", plan.revision, err)
 		}
 		switch revision.Ready {
 		case "False":
-			return notReadyError{revision: plan.revision, reason: revision.Reason, message: revision.Message}
+			return kube.ServiceState{}, notReadyError{revision: plan.revision, reason: revision.Reason, message: revision.Message}
 		case "True":
 			service, err := d.cluster.KnativeService(ctx, plan.namespace, plan.function)
 			if err != nil {
-				return fmt.Errorf("read the Knative Service %s: %w", plan.function, err)
+				return kube.ServiceState{}, fmt.Errorf("read the Knative Service %s: %w", plan.function, err)
 			}
 			if service.LatestReadyRevision == plan.revision {
-				return nil
+				return service, nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("revision %s not ready yet: %w", plan.revision, ctx.Err())
+			return kube.ServiceState{}, fmt.Errorf("revision %s not ready yet: %w", plan.revision, ctx.Err())
 		case <-time.After(d.pollEvery):
 		}
 	}
