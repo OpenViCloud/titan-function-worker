@@ -234,8 +234,16 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	if err := d.cluster.Apply(ctx, secret); err != nil {
 		return fmt.Errorf("apply the version's Secret: %w", withoutAnswer(err))
 	}
-	if err := d.cluster.Apply(ctx, plan.service); err != nil {
-		return fmt.Errorf("apply the function's Knative Service: %w", err)
+	current, err := d.cluster.KnativeService(ctx, plan.namespace, plan.function)
+	if err != nil {
+		return fmt.Errorf("read the function's Knative Service: %w", err)
+	}
+	// A version is immutable, so a Service whose template already names its revision serves it: Knative's webhook
+	// refuses that template applied again, since it differs from the one Knative defaulted.
+	if !current.Exists || current.TemplateRevision != plan.revision {
+		if err := d.cluster.Apply(ctx, plan.service); err != nil {
+			return fmt.Errorf("apply the function's Knative Service: %w", err)
+		}
 	}
 	logger.Info("waiting for the revision", "revision", plan.revision)
 	service, err := d.waitReady(ctx, plan)

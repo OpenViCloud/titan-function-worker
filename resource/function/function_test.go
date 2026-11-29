@@ -115,9 +115,14 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 	case "Service":
 		key := metadata["namespace"].(string) + "/" + metadata["name"].(string)
 		revision := spec["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)
-		c.revisions[metadata["namespace"].(string)+"/"+revision] = c.revisionOnApply
 		service := c.services[key]
-		service.Exists, service.LatestCreatedRevision = true, revision
+		// As Knative's webhook: the template of a revision that exists is fixed, and an apply of it again differs from
+		// the one Knative defaulted.
+		if service.Exists && service.TemplateRevision == revision {
+			return errors.New(`HTTP 400: admission webhook "validation.webhook.serving.knative.dev" denied the request: Saw the following changes without a name change`)
+		}
+		c.revisions[metadata["namespace"].(string)+"/"+revision] = c.revisionOnApply
+		service.Exists, service.TemplateRevision, service.LatestCreatedRevision = true, revision, revision
 		if c.revisionOnApply.Ready == "True" {
 			service.LatestReadyRevision = revision
 		}
@@ -748,6 +753,28 @@ func TestDeploy_AVersionWithASchedule_AppliesItsCronJob_OnceTheRevisionIsReady(t
 		if strings.HasPrefix(removal, "delete ") {
 			t.Fatalf("deletes %v: nothing to delete when the version has a schedule", cluster.deletes)
 		}
+	}
+}
+
+// The Service already serves the version (a deploy again of the running version, after a CronJob was deleted by hand,
+// or a lease again after the Service was applied): the deploy applies no Service, and goes on to the CronJob.
+func TestDeploy_AVersionTheServiceAlreadyServes_AppliesNoService_AndAppliesItsCronJob(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.nodes[0].Images[image] = true
+	function, revision := names(t, versionId)
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, TemplateRevision: revision, LatestReadyRevision: revision, LatestCreatedRevision: revision}
+	cluster.revisions[namespace+"/"+revision] = kube.RevisionState{Exists: true, Ready: "True"}
+	payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
+
+	if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if got := cluster.appliedKinds(); len(cluster.appliedOf("Service")) != 0 || !strings.HasSuffix(got, "Secret CronJob") {
+		t.Fatalf("applied %s: no Service, then the CronJob", got)
+	}
+	if ends := cp.RequestsTo("PATCH " + requestPath); len(ends) != 1 || !strings.Contains(ends[0].Body, `"Done"`) {
+		t.Fatalf("request ends %v", ends)
 	}
 }
 
