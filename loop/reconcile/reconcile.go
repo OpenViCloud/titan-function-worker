@@ -1,8 +1,8 @@
 // Package reconcile is the reconciler loop: every interval, each kind in the function cluster the worker runs in
-// (titan-ops architecture/provider-and-worker.md#reconciler-is-a-worker-ticker). With a log store set, main.go also runs
-// on a Runner of its own the pass over the CronJobs' runs, which writes into the log store rather than to the control
-// plane. The worker runs inside its cluster, so the loop has one cluster, named by FUNCTION_CLUSTER_ID, and no
-// connection to look up. An error skips that kind for the cycle; the loop never exits on one.
+// (titan-ops architecture/provider-and-worker.md#reconciler-is-a-worker-ticker). main.go also runs on a Runner of its own
+// the count of the instances alive, and, with a log store set, the pass over the CronJobs' runs, which writes into the log
+// store rather than to the control plane. The worker runs inside its cluster, so the loop has one cluster, named by
+// FUNCTION_CLUSTER_ID, and no connection to look up. An error skips that kind for the cycle; the loop never exits on one.
 package reconcile
 
 import (

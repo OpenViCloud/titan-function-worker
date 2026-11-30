@@ -28,10 +28,16 @@ revision the Service serves (`latestReadyRevisionName` named for the running ver
 plane sends; not compared when it sends no `keyGeneration` or the Service has no Ready revision): a key change or deploy that gave up and became Ready later
 makes the function not found.
 
-With a log store set (`VICTORIALOGS_*`), a second loop reads every `RUNS_INTERVAL` the Jobs of the worker's CronJobs:
+With a log store set (`VICTORIALOGS_*`), a loop of its own reads every `RUNS_INTERVAL` the Jobs of the worker's CronJobs:
 each run the Job controller stopped at its deadline (`DeadlineExceeded`) gets one line in its function's log, stream
 `titan`, written to VictoriaLogs (`victorialogs/`), then the annotation `titan/run-logged` on its Job, so the line is
 written once. A run killed at its timeout prints nothing itself.
+
+Every minute another loop lists the pods of every function that are `Running` (a pod being deleted still is: its microVM is
+held until it is gone; pull pods are not counted) and sends the control plane one batch, `POST
+/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive. The batch
+is stamped with the minute it falls in, and the control plane's meter bills one minute of each instance a batch counts
+(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance sends nothing. The interval is not a setting.
 
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
@@ -42,7 +48,7 @@ the three. `kube/testdata/*.json` is what they make, with the pull pods and a ve
 
 ## Run
 
-The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes; get, create, patch,
+The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes and the pods of every namespace; get, create, patch,
 delete and delete as a collection the pods of the `titan-function-system` namespace; create and patch namespaces and,
 in them, the objects of template 1; create, patch and delete as a collection Secrets; get, create, patch and delete
 Knative Services; get Knative Revisions; get, create, patch and delete CronJobs; and list Jobs in every namespace and
@@ -68,9 +74,9 @@ pass; the CI run's summary carries its digest.
 
 | Path | Role |
 |---|---|
-| `main.go` | The one place that knows every package: routes each command kind and starts the command loop, the reconciler and, with a log store, the loop of the runs |
+| `main.go` | The one place that knows every package: routes each command kind and starts the command loop, the reconciler, the count of the instances alive and, with a log store, the loop of the runs |
 | `loop/command`, `loop/reconcile` | Lease, retry and log each command · the reconcile cycle in this worker's cluster; know no resource |
-| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler; `resource/function/runs.go`, the line of each run stopped at its timeout, is a pass on an interval, not a command |
+| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler; `resource/function/runs.go`, the line of each run stopped at its timeout, and `resource/function/usage.go`, the count of the instances alive, are passes on an interval, not commands |
 | `kube/` | The port to the API server (server-side apply as `titan-function-worker`, a suspension as `titan-function-worker-suspension`), and every name and manifest Titan puts on the cluster |
 | `controlplane/` | Calls the control plane's `/internal` |
 | `victorialogs/` | Writes lines into the function cluster's VictoriaLogs |

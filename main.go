@@ -36,6 +36,9 @@ const (
 	functionSuspensionTimeout = 2 * time.Minute
 	// How often a sync, a deploy or a delete reads the cluster while it waits.
 	pollEvery = 2 * time.Second
+	// One count of the instances is one minute of each of them to the control plane's meter, so this is not a setting
+	// (titan-ops features/ovc-function/design.md#function-billing).
+	usageEvery = time.Minute
 )
 
 // runner is one loop the process runs until it is told to stop.
@@ -64,6 +67,8 @@ func main() {
 		command.NewLoop(cp, routes(cp, cluster, loaded), loaded.pollInterval, logger),
 		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster), loaded.reconcileInterval, logger),
 	}
+	// The instances alive, counted every minute for the meter; the same loop as the reconciler, a pass of its own.
+	running = append(running, reconcile.NewRunner(cp, loaded.clusterId, usageCounters(cluster), usageEvery, logger))
 	// Its own interval: a run's Job may be gone a minute after it failed (template 3 keeps one failed run).
 	if loaded.logs != nil {
 		store := victorialogs.New(loaded.logs.url, loaded.logs.username, loaded.logs.password, &http.Client{Timeout: 30 * time.Second})
@@ -110,6 +115,15 @@ func runLoggers(cluster *kube.Client, store *victorialogs.Client) []reconcile.Ki
 	return []reconcile.Kind{
 		{Name: "function-runs", Reconcile: func(ctx context.Context, _ *controlplane.Client, _ string, logger *slog.Logger) error {
 			return function.LogRuns(ctx, cluster, store, logger)
+		}},
+	}
+}
+
+// usageCounters: the one kind of the usage runner, which sends the control plane the count of the instances alive.
+func usageCounters(cluster *kube.Client) []reconcile.Kind {
+	return []reconcile.Kind{
+		{Name: "function-usage", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
+			return function.ReportUsage(ctx, cp, cluster, clusterId, time.Now, logger)
 		}},
 	}
 }
