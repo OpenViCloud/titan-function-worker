@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,20 @@ func TestReportUsage_CountsTheInstancesOfEachFunctionAtEachMemory_AndSendsOneBat
 	want := []string{"t1/f1/128=2", "t1/f1/256=1", "t2/f2/1024=1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("counts = %v, want %v", got, want)
+	}
+}
+
+func TestReportUsage_StampsTheMinuteInUTC_WhateverZoneTheClockIsIn(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	local := time.Date(2026, 11, 30, 16, 3, 41, 0, time.FixedZone("UTC+7", 7*3600))
+
+	if err := ReportUsage(context.Background(), cp.Client(), &fakePods{pods: []kube.PodUsage{pod("a-1", "t1", "f1", 128)}}, "fn-dev", func() time.Time { return local }, quiet); err != nil {
+		t.Fatal(err)
+	}
+
+	// The raw JSON, not a parsed instant: a parsed +07:00 time would still be the same instant.
+	if body := cp.Requests()[0].Body; !strings.Contains(body, `"sampledAt":"2026-11-30T09:03:00Z"`) {
+		t.Fatalf("body = %s", body)
 	}
 }
 

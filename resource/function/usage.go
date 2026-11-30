@@ -35,6 +35,8 @@ type usageBatch struct {
 // instance sends nothing: it bills nothing. A batch that does not arrive is a minute not billed; the next cycle does not send
 // it again.
 func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageCluster, clusterId string, now func() time.Time, logger *slog.Logger) error {
+	// Taken before the list: a slow read of the API server must not push the stamp over a minute boundary the tick began before.
+	countedAt := now().UTC().Truncate(time.Minute)
 	pods, err := cluster.FunctionPods(ctx)
 	if err != nil {
 		return err
@@ -51,7 +53,7 @@ func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageClus
 	for _, pod := range pods {
 		counted[key{pod.TenantId, pod.FunctionId, pod.MemoryMiB}]++
 	}
-	batch := usageBatch{SampledAt: now().UTC().Truncate(time.Minute)}
+	batch := usageBatch{SampledAt: countedAt}
 	for k, instances := range counted {
 		batch.Instances = append(batch.Instances, usageCount{FunctionId: k.function, TenantId: k.tenant, MemoryMiB: k.memory, Instances: instances})
 	}
