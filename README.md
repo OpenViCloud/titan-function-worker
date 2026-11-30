@@ -25,7 +25,7 @@ namespace as Titan made it, only when that differs from what the control plane r
 the control plane sends what the function should be (no operation waits on it), its CronJob (there, with that schedule
 and version, and suspended with the tenant; none when the version has no schedule), its Service's visibility and the
 revision the Service serves (`latestReadyRevisionName` named for the running version and the key generation the control
-plane sends; not compared when it sends no `keyGeneration`): a key change or deploy that gave up and became Ready later
+plane sends; not compared when it sends no `keyGeneration` or the Service has no Ready revision): a key change or deploy that gave up and became Ready later
 makes the function not found.
 
 With a log store set (`VICTORIALOGS_*`), a second loop reads every `RUNS_INTERVAL` the Jobs of the worker's CronJobs:
