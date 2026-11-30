@@ -19,17 +19,20 @@ type ReconcilableFunction struct {
 }
 
 // DesiredFunction is what the function should be on the cluster: the version it runs, that version's schedule ("" for
-// none), and whether its tenant is suspended.
+// none), whether its tenant is suspended, and the key generation the function holds (absent from a control plane that
+// does not send it: the revision is then not compared).
 type DesiredFunction struct {
-	VersionId string `json:"versionId"`
-	Schedule  string `json:"schedule"`
-	Suspended bool   `json:"suspended"`
+	VersionId     string `json:"versionId"`
+	Schedule      string `json:"schedule"`
+	Suspended     bool   `json:"suspended"`
+	KeyGeneration *int   `json:"keyGeneration"`
 }
 
 // Reconcile reports, for each function the control plane knows in the cluster, whether it is in its tenant's namespace
 // as Titan made it, and only when that differs from what the control plane recorded: its Knative Service, and, when the
-// row has its desired state, its CronJob and its Service's visibility. A CronJob deleted or edited by hand, or a
-// visibility changed by hand, is a function not found. It never acts on the cluster and never ends a request.
+// row has its desired state, its CronJob, its Service's visibility and the revision the Service serves. A CronJob
+// deleted or edited by hand, a visibility changed by hand, or a revision of another version or key generation that
+// became Ready after its deploy gave up, is a function not found. It never acts on the cluster and never ends a request.
 func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableFunction
 	if err := cp.GetJSON(ctx, "/internal/reconcile/functions?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
@@ -54,7 +57,10 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 			if err != nil {
 				return err
 			}
-			drift = driftOf(*row.Desired, service, cron)
+			drift, err = driftOf(row.Id, *row.Desired, service, cron)
+			if err != nil {
+				return err
+			}
 			exists = drift == ""
 		}
 		if (row.CurrentExistence == "Exists") == exists {
@@ -68,19 +74,32 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 	return nil
 }
 
-// driftOf names what of the function differs from desired: "visibility", "cronJob", or "" when nothing does.
-func driftOf(desired DesiredFunction, service kube.ServiceState, cron kube.CronJobState) string {
+// driftOf names what of the function differs from desired: "visibility", "revision", "cronJob", or "" when nothing does.
+// The revision is the one Knative serves (latestReadyRevisionName, which stays on the old revision while a newer one is
+// not Ready): its name carries the version and the key generation, and a generation's Secret is immutable, so the name
+// says which key the URL holds (titan-ops features/ovc-function/design.md#function-url). A Service with no revision
+// Ready, or a row without the generation, is not compared.
+func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, cron kube.CronJobState) (string, error) {
 	if service.ClusterLocal != desired.Suspended {
-		return "visibility"
+		return "visibility", nil
+	}
+	if desired.KeyGeneration != nil && service.LatestReadyRevision != "" {
+		want, err := kube.RevisionName(functionId, desired.VersionId, *desired.KeyGeneration)
+		if err != nil {
+			return "", err
+		}
+		if service.LatestReadyRevision != want {
+			return "revision", nil
+		}
 	}
 	if desired.Schedule == "" {
 		if cron.Exists {
-			return "cronJob"
+			return "cronJob", nil
 		}
-		return ""
+		return "", nil
 	}
 	if !cron.Exists || cron.Schedule != desired.Schedule || cron.VersionId != desired.VersionId || cron.Suspend != desired.Suspended {
-		return "cronJob"
+		return "cronJob", nil
 	}
-	return ""
+	return "", nil
 }
