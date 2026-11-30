@@ -19,9 +19,16 @@ import (
 type fakePods struct {
 	pods []kube.PodUsage
 	err  error
+	// whileListing runs inside the read, so a test can let the clock move while the API server is slow.
+	whileListing func()
 }
 
-func (f *fakePods) FunctionPods(ctx context.Context) ([]kube.PodUsage, error) { return f.pods, f.err }
+func (f *fakePods) FunctionPods(ctx context.Context) ([]kube.PodUsage, error) {
+	if f.whileListing != nil {
+		f.whileListing()
+	}
+	return f.pods, f.err
+}
 
 var (
 	countedAt = time.Date(2026, 11, 30, 9, 3, 41, 500, time.UTC)
@@ -90,6 +97,24 @@ func TestReportUsage_StampsTheMinuteInUTC_WhateverZoneTheClockIsIn(t *testing.T)
 	}
 
 	// The raw JSON, not a parsed instant: a parsed +07:00 time would still be the same instant.
+	if body := cp.Requests()[0].Body; !strings.Contains(body, `"sampledAt":"2026-11-30T09:03:00Z"`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestReportUsage_ASlowRead_StampsTheMinuteTheCountBegan_NotTheOneTheReadEndedIn(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	clock := time.Date(2026, 11, 30, 9, 3, 59, 0, time.UTC)
+	cluster := &fakePods{
+		pods:         []kube.PodUsage{pod("a-1", "t1", "f1", 128)},
+		whileListing: func() { clock = clock.Add(2 * time.Second) }, // the read ends at 09:04:01
+	}
+
+	if err := ReportUsage(context.Background(), cp.Client(), cluster, "fn-dev", func() time.Time { return clock }, quiet); err != nil {
+		t.Fatal(err)
+	}
+
+	// The instances were counted from 09:03:59: the minute they belong to is 09:03, however long the read took.
 	if body := cp.Requests()[0].Body; !strings.Contains(body, `"sampledAt":"2026-11-30T09:03:00Z"`) {
 		t.Fatalf("body = %s", body)
 	}
