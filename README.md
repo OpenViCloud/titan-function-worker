@@ -33,6 +33,12 @@ each run the Job controller stopped at its deadline (`DeadlineExceeded`) gets on
 `titan`, written to VictoriaLogs (`victorialogs/`), then the annotation `titan/run-logged` on its Job, so the line is
 written once. A run killed at its timeout prints nothing itself.
 
+Every minute a third loop lists the pods of every function that are `Running` (a pod being deleted still is: its microVM is
+held until it is gone; pull pods are not counted) and sends the control plane one batch, `POST
+/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive. The batch
+is stamped with the minute it falls in, and the control plane's meter bills one minute of each instance a batch counts
+(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance sends nothing. The interval is not a setting.
+
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
 LimitRange and ServiceAccount; a function with an HTTP trigger as a Knative Service; a function with a cron trigger as
@@ -42,7 +48,7 @@ the three. `kube/testdata/*.json` is what they make, with the pull pods and a ve
 
 ## Run
 
-The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes; get, create, patch,
+The worker runs in a pod of the function cluster, under a ServiceAccount that may list nodes and the pods of every namespace; get, create, patch,
 delete and delete as a collection the pods of the `titan-function-system` namespace; create and patch namespaces and,
 in them, the objects of template 1; create, patch and delete as a collection Secrets; get, create, patch and delete
 Knative Services; get Knative Revisions; get, create, patch and delete CronJobs; and list Jobs in every namespace and
