@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -883,6 +884,60 @@ func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenItsCro
 			continue
 		}
 		if records := logs.Records("reconcile report sent"); len(records) != 1 || (test.drift != "" && records[0]["drift"] != test.drift) {
+			t.Errorf("%s: log %v", name, records)
+		}
+	}
+}
+
+// A row with the key generation of the running version: the revision the Service serves (latestReadyRevisionName) must be
+// the one named for that version and generation, or a key change or deploy that gave up has become Ready later and the
+// URL's lock state is not the one the control plane records.
+func TestReconcile_ARowWithItsKeyGeneration_ReportsTheFunctionNotFound_WhenTheServiceServesAnotherRevision(t *testing.T) {
+	desired := func(generation string) string {
+		return `{"versionId":"` + versionId + `","schedule":"","suspended":false` + generation + `}`
+	}
+	gen := func(n int) string { return `,"keyGeneration":` + strconv.Itoa(n) }
+	function, _ := names(t, versionId)
+	for name, test := range map[string]struct {
+		recorded string
+		desired  string
+		served   string // latestReadyRevisionName of the Service
+		sent     string // "" when nothing is sent
+	}{
+		"as made":                              {"Exists", desired(gen(2)), revisionNamed(t, versionId, 2), ""},
+		"a removal that gave up, Ready later":  {"Exists", desired(gen(2)), revisionNamed(t, versionId, 3), `{"exists":false}`},
+		"a rotation that gave up, Ready later": {"Exists", desired(gen(2)), revisionNamed(t, versionId, 4), `{"exists":false}`},
+		"a key set that gave up, Ready later":  {"Exists", desired(gen(0)), revisionNamed(t, versionId, 1), `{"exists":false}`},
+		"never keyed":                          {"Exists", desired(gen(0)), revisionNamed(t, versionId, 0), ""},
+		"another version served":               {"Exists", desired(gen(2)), revisionNamed(t, olderId, 2), `{"exists":false}`},
+		"nothing Ready yet":                    {"Exists", desired(gen(2)), "", ""},
+		"a control plane without the field":    {"Exists", desired(""), revisionNamed(t, versionId, 3), ""},
+		"repaired":                             {"NotFound", desired(gen(2)), revisionNamed(t, versionId, 2), `{"exists":true}`},
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cp.Respond(http.MethodGet, reconcilePath, http.StatusOK,
+			`[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"`+test.recorded+`","desired":`+test.desired+`}]`)
+		cluster := newFakeCluster("a")
+		cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, LatestReadyRevision: test.served,
+			TemplateRevision: revisionNamed(t, versionId, 3)}
+		logger, logs := testsupport.NewLogCapture(t)
+
+		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+			t.Fatal(err)
+		}
+
+		sent := cp.RequestsTo("PATCH /internal/functions/")
+		if test.sent == "" {
+			if len(sent) != 0 {
+				t.Errorf("%s: sent %v", name, sent)
+			}
+			continue
+		}
+		if len(sent) != 1 || sent[0].Body != test.sent {
+			t.Errorf("%s: sent %v, want %s", name, sent, test.sent)
+			continue
+		}
+		if records := logs.Records("reconcile report sent"); len(records) != 1 || (test.sent == `{"exists":false}` && records[0]["drift"] != "revision") {
 			t.Errorf("%s: log %v", name, records)
 		}
 	}
