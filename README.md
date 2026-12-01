@@ -37,7 +37,9 @@ Every minute another loop lists the pods of every function that are `Running` (a
 held until it is gone; pull pods are not counted) and sends the control plane one batch, `POST
 /internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive. The batch
 is stamped with the minute it falls in, and the control plane's meter bills one minute of each instance a batch counts
-(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance sends nothing. The interval is not a setting.
+(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance still sends its batch, with no
+count: the control plane reads it as the count being alive (titan-ops features/billing/metering/design.md#meter-liveness).
+The interval is not a setting.
 
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,

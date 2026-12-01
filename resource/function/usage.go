@@ -32,8 +32,9 @@ type usageBatch struct {
 // (titan-ops features/ovc-function/design.md#function-billing). One count is one minute of each instance it counts: the control
 // plane bills the sum over a bucket, so the runner calls this every minute, and the count is stamped with the minute it
 // falls in, so a second count in the same minute (a worker that restarted) meets the key there and is skipped. A cluster with no
-// instance sends nothing: it bills nothing. A batch that does not arrive is a minute not billed; the next cycle does not send
-// it again.
+// instance still sends its batch, with no count: it bills nothing, and the batch tells the control plane the count is alive
+// (titan-ops features/billing/metering/design.md#meter-liveness). A batch that does not arrive is a minute not billed; the next
+// cycle does not send it again.
 func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageCluster, clusterId string, now func() time.Time, logger *slog.Logger) error {
 	// Taken before the list: a slow read of the API server must not push the stamp over a minute boundary the tick began before.
 	countedAt := now().UTC().Truncate(time.Minute)
@@ -41,10 +42,6 @@ func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageClus
 	if err != nil {
 		return err
 	}
-	if len(pods) == 0 {
-		return nil
-	}
-
 	type key struct {
 		tenant, function string
 		memory           int
@@ -53,7 +50,7 @@ func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageClus
 	for _, pod := range pods {
 		counted[key{pod.TenantId, pod.FunctionId, pod.MemoryMiB}]++
 	}
-	batch := usageBatch{SampledAt: countedAt}
+	batch := usageBatch{SampledAt: countedAt, Instances: []usageCount{}}
 	for k, instances := range counted {
 		batch.Instances = append(batch.Instances, usageCount{FunctionId: k.function, TenantId: k.tenant, MemoryMiB: k.memory, Instances: instances})
 	}
