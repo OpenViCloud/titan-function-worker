@@ -120,15 +120,19 @@ func TestReportUsage_ASlowRead_StampsTheMinuteTheCountBegan_NotTheOneTheReadEnde
 	}
 }
 
-func TestReportUsage_NoInstance_SendsNothing(t *testing.T) {
+func TestReportUsage_NoInstance_SendsAnEmptyBatch_SoTheControlPlaneKnowsTheCountIsAlive(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 
 	if err := ReportUsage(context.Background(), cp.Client(), &fakePods{}, "fn-dev", func() time.Time { return countedAt }, quiet); err != nil {
 		t.Fatal(err)
 	}
 
-	if requests := cp.Requests(); len(requests) != 0 {
-		t.Fatalf("a cluster with no instance bills nothing and needs no batch, got %+v", requests)
+	requests := cp.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("an empty cluster still sends its batch every minute, got %+v", requests)
+	}
+	if want := `{"sampledAt":"2026-11-30T09:03:00Z","instances":[]}`; requests[0].Body != want {
+		t.Fatalf("body = %s, want %s", requests[0].Body, want)
 	}
 }
 
