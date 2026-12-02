@@ -49,11 +49,12 @@ type runPodKey struct{ namespace, job string }
 //
 // A run stopped at its deadline may have no pod to read: read 4 s after Failed on the dev function cluster on 2026-12-02
 // there was none, while with the real adapter the pod stayed 16 s after Failed (titan-ops
-// features/ovc-function/design.md#function-logs-dev). With no pod left it ran as long as the deadline, which counts from the
-// Job's start: a few seconds more than the container's, and a minute more when that crosses a minute. A pod that is left
-// and shows no time is not billed, deadline or not. That rests on Failed coming after the pods are gone or terminated: for
-// a container that ignores SIGTERM the dev function cluster showed, on 2026-12-02, the pod deleting with its container
-// still running at FailureTarget, and Failed 13 s later with no pod left.
+// features/ovc-function/design.md#function-logs-dev). With no pod left it ran as long as the deadline, which counts from
+// the Job's start: a few seconds more than a container that stops at the deadline (and a minute more when that crosses a
+// minute), and less than one that ignores SIGTERM and runs on for the grace period (seen on the same cluster). A pod that
+// is left and shows no time is not billed, deadline or not. That rests on Failed coming after the pods are gone or
+// terminated: for a container that ignores SIGTERM the dev function cluster showed, on 2026-12-02, the pod deleting with
+// its container still running at FailureTarget, and Failed 13 s later with no pod left.
 //
 // A Job that is still running, names no function, or whose function container has no memory limit is no run to bill. A read
 // of either list that fails fails the read: runs counted without their pods would be billed as unknown, and lost.
