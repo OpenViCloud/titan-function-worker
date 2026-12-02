@@ -40,8 +40,9 @@ type usageBatch struct {
 // cycle does not send it again.
 //
 // A cron run is billed when it ends, not while it runs: the minutes it is worth (kube.RunUsage.Minutes) go into the count of
-// its function and memory in the sample of the minute after it ended, so a run lands in exactly one sample (the windows
-// [T−1 min, T) tile), and a sample is one count per function and memory because the control plane keeps the first of a key.
+// its function and memory in the sample of the minute after it ended. The windows [T−1 min, T) tile, so a run lands in at
+// most one sample (a tick or a batch that is missed loses its window), and a sample is one count per function and memory
+// because the control plane keeps the first of a key.
 func ReportUsage(ctx context.Context, cp *controlplane.Client, cluster UsageCluster, clusterId string, now func() time.Time, logger *slog.Logger) error {
 	// Taken before the list: a slow read of the API server must not push the stamp over a minute boundary the tick began before.
 	countedAt := now().UTC().Truncate(time.Minute)

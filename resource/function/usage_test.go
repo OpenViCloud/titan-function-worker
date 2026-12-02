@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -254,23 +255,29 @@ func TestReportUsage_ARunCountsInTheWindowItEndedIn_AndInNoOther(t *testing.T) {
 }
 
 func TestReportUsage_AJobThatTheClusterKeepsForManyMinutes_IsCountedInOneSample_NotInEach(t *testing.T) {
-	// A CronJob keeps its last runs (history limit 5): every cycle sees all of them.
+	// A CronJob keeps its last runs (history limit 5): every cycle sees the ones it still has.
 	kept := []kube.RunUsage{
 		run("r-1", "t1", "f1", 128, windowStart.Add(-3*time.Minute), 6),
 		run("r-2", "t1", "f1", 128, windowStart.Add(-2*time.Minute), 6),
 		run("r-3", "t1", "f1", 128, windowStart.Add(-1*time.Minute), 6),
 		run("r-4", "t1", "f1", 128, windowStart, 6),
 	}
-	total := 0
+	perCycle := []int{}
 	for cycle := -3; cycle <= 1; cycle++ {
-		got := sendUsage(t, &fakePods{runs: kept}, countedAt.Add(time.Duration(cycle)*time.Minute))
-		for _, count := range got {
-			total += int(count[len(count)-1] - '0')
+		counts := 0
+		for _, count := range sendUsage(t, &fakePods{runs: kept}, countedAt.Add(time.Duration(cycle)*time.Minute)) {
+			n, err := strconv.Atoi(count[strings.LastIndex(count, "=")+1:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts += n
 		}
+		perCycle = append(perCycle, counts)
 	}
 
-	if total != 4 {
-		t.Fatalf("four runs were counted %d times over five cycles", total)
+	// Each run is the one minute of the cycle after it ended, so the minutes line up with the cycles, and none twice.
+	if want := []int{1, 1, 1, 1, 0}; !reflect.DeepEqual(perCycle, want) {
+		t.Fatalf("minutes counted by each of five cycles = %v, want %v", perCycle, want)
 	}
 }
 

@@ -346,8 +346,9 @@ func CronJob(v FunctionVersion) (Object, error) {
 			"timeZone":                "Etc/UTC",
 			"concurrencyPolicy":       "Forbid",
 			"startingDeadlineSeconds": 60,
-			// Five runs, not one: with one, a run's pod is gone when the next run starts and is seen for 55 s of a per-minute
-			// cron's minute (measured on dev 2026-12-02), so a count at a phase in the gap never sees it (FinishedRuns).
+			// Five runs, not one: with one, a run's pod is gone within seconds of the next run's start, so a per-minute cron's
+			// finished pod is there for about 55 s of its minute (3 s runs, polled every 10 s on dev 2026-12-02) and a count
+			// at a phase in the gap never sees it (FinishedRuns). A Job also goes 300 s after it ended (ttlSecondsAfterFinished).
 			"successfulJobsHistoryLimit": 5,
 			"failedJobsHistoryLimit":     5,
 			"jobTemplate": map[string]any{"metadata": map[string]any{"labels": jobLabels}, "spec": map[string]any{

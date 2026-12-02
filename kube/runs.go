@@ -46,9 +46,12 @@ type runPodKey struct{ namespace, job string }
 // FinishedRuns lists the runs of the worker's CronJobs that have ended, with the time each ran. A Job ends with a Complete
 // or a Failed condition (FailureTarget only says it is heading there: its pods are not gone yet); the time is read from the
 // function container of the Job's pod, which a Job keeps after it ended (CronJob history limit). A run stopped at its
-// deadline has no pod left (measured on dev 2026-12-02): it ran as long as the deadline. A Job that is still running, names
-// no function, or whose function container has no memory limit is no run to bill. A read of either list that fails fails
-// the read: runs counted without their pods would be billed as unknown, and lost.
+// deadline may have no pod to read: read 4 s after Failed on the dev function cluster on 2026-12-02 there was none, while
+// with the real adapter the pod stayed 16 s after Failed (titan-ops features/ovc-function/design.md#function-logs-dev). When
+// no container shows its time, it ran as long as the deadline, which counts from the Job's start: a few seconds more than
+// the container's, and a minute more when that crosses a minute. A Job that is still running, names no function, or whose
+// function container has no memory limit is no run to bill. A read of either list that fails fails the read: runs counted
+// without their pods would be billed as unknown, and lost.
 func (c *Client) FinishedRuns(ctx context.Context) ([]RunUsage, error) {
 	var jobs struct {
 		Items []struct {

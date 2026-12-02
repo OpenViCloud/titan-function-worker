@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
-// Jobs and pods as the API server wrote them on the dev function cluster on 2026-12-02: a run's Job ends with a Complete or
-// Failed condition, its pod keeps the container's terminated state, and the pod of a run that hit its deadline is gone.
+// Jobs and pods in the shapes the API server wrote on the dev function cluster on 2026-12-02 (a run's Job ends with a Complete
+// or Failed condition, its pod keeps the container's terminated state, the pod of a run that hit its deadline may be gone),
+// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, multi,
+// backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other namespace.
 const runJobs = `{"items":[
  {"metadata":{"namespace":"t-1","name":"ok-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V1"}},
   "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
@@ -44,7 +46,22 @@ const runJobs = `{"items":[
   "status":{"startTime":"2026-12-02T15:36:59Z","conditions":[{"type":"Complete","status":"True","lastTransitionTime":"2026-12-02T15:37:06Z"}]}},
  {"metadata":{"namespace":"t-4","name":"nofunction-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker"}},
   "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
-  "status":{"startTime":"2026-12-02T15:36:59Z","conditions":[{"type":"Complete","status":"True","lastTransitionTime":"2026-12-02T15:37:06Z"}]}}
+  "status":{"startTime":"2026-12-02T15:36:59Z","conditions":[{"type":"Complete","status":"True","lastTransitionTime":"2026-12-02T15:37:06Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"dpod-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":20,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"multi-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"True","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"backwards-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"True","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"nodeadline-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":0,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"falsecond-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"False","lastTransitionTime":"2026-12-02T15:00:25Z"}]}}
 ]}`
 
 const runPods = `{"items":[
@@ -59,7 +76,15 @@ const runPods = `{"items":[
  {"metadata":{"namespace":"t-3","name":"nocontainer-1-abc","labels":{"batch.kubernetes.io/job-name":"nocontainer-1"}},
   "status":{"phase":"Succeeded","containerStatuses":[]}},
  {"metadata":{"namespace":"t-9","name":"ok-1-other-namespace","labels":{"batch.kubernetes.io/job-name":"ok-1"}},
-  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"startedAt":"2026-12-02T10:00:00Z","finishedAt":"2026-12-02T10:50:00Z"}}}]}}
+  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"startedAt":"2026-12-02T10:00:00Z","finishedAt":"2026-12-02T10:50:00Z"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"dpod-1-abc","labels":{"batch.kubernetes.io/job-name":"dpod-1"}},
+  "status":{"phase":"Failed","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:03Z","finishedAt":"2026-12-02T15:00:18Z"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"multi-1-a","labels":{"batch.kubernetes.io/job-name":"multi-1"}},
+  "status":{"phase":"Failed","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:03Z","finishedAt":"2026-12-02T15:00:06Z"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"multi-1-b","labels":{"batch.kubernetes.io/job-name":"multi-1"}},
+  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:14Z"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"backwards-1-abc","labels":{"batch.kubernetes.io/job-name":"backwards-1"}},
+  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:05Z"}}}]}}
 ]}`
 
 func runsServer(t *testing.T, jobs, pods string) (*Client, *[]string) {
@@ -106,12 +131,12 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	}
 	// A Job that is still running, that is only heading for its end (FailureTarget, no Failed yet), that names no
 	// function, or whose function container has no memory limit is no run to count.
-	for _, absent := range []string{"running-1", "ending-1", "nolimit-1", "nofunction-1"} {
+	for _, absent := range []string{"running-1", "ending-1", "nolimit-1", "nofunction-1", "falsecond-1"} {
 		if _, ok := byName[absent]; ok {
 			t.Errorf("%s is no ended run to count: %+v", absent, byName[absent])
 		}
 	}
-	if len(runs) != 7 {
+	if len(runs) != 11 {
 		t.Fatalf("runs = %+v", runs)
 	}
 
@@ -131,14 +156,30 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	if e := byName["err-1"]; !e.Ran || e.Duration != 3*time.Second || e.MemoryMiB != 256 {
 		t.Errorf("err-1 = %+v", e)
 	}
-	// The Failed condition ends the run, not FailureTarget (the pod is not gone yet then).
 	if e := byName["err-1"]; !e.EndedAt.Equal(time.Date(2026, 12, 2, 15, 37, 10, 0, time.UTC)) {
 		t.Errorf("err-1 ended at %s", e.EndedAt)
 	}
 
-	// A run stopped at its deadline leaves no pod: it ran as long as the deadline.
+	// A run stopped at its deadline with no pod to read ran as long as the deadline. It ends at the Failed condition (14:21:46),
+	// not at FailureTarget (14:21:43): only then are its pods being gone.
 	if d := byName["deadline-1"]; !d.Ran || d.Duration != 20*time.Second || !d.EndedAt.Equal(time.Date(2026, 12, 2, 14, 21, 46, 0, time.UTC)) {
 		t.Errorf("deadline-1 = %+v", d)
+	}
+	// A run stopped at its deadline whose pod is still there is read from the container (15 s), not from the deadline (20 s).
+	if d := byName["dpod-1"]; !d.Ran || d.Duration != 15*time.Second {
+		t.Errorf("dpod-1 = %+v", d)
+	}
+	// A deadline of 0 is no deadline to bill from.
+	if n := byName["nodeadline-1"]; n.Ran {
+		t.Errorf("nodeadline-1 has no deadline and no pod: %+v", n)
+	}
+	// Every pod of a Job is time the code ran.
+	if m := byName["multi-1"]; !m.Ran || m.Duration != 7*time.Second {
+		t.Errorf("multi-1 = %+v, want 3 s + 4 s", m)
+	}
+	// A container that finished before it started has no time to read.
+	if b := byName["backwards-1"]; b.Ran {
+		t.Errorf("backwards-1 = %+v", b)
 	}
 	// Any other end without a pod: nobody can say how long it ran.
 	if l := byName["lost-1"]; l.Ran {
@@ -152,10 +193,8 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	if z := byName["zero-1"]; !z.Ran || z.Duration != 0 || z.MemoryMiB != 2048 {
 		t.Errorf("zero-1 = %+v", z)
 	}
-	// The pod of a Job is the one of its own namespace: the pod of another namespace's Job of the same name is not its.
-	if o := byName["ok-1"]; o.Duration == 50*time.Minute {
-		t.Errorf("ok-1 took the pod of another namespace: %+v", o)
-	}
+	// The pod of a Job is the one of its own namespace: the pod of another namespace's Job of the same name (50 minutes) is
+	// not its (ok-1 above is 6 s, not 50 min 6 s).
 	// A Job that is Complete while its pod shows no terminated container: the time is unknown, nothing to bill.
 	if n := byName["nocontainer-1"]; n.Ran {
 		t.Errorf("nocontainer-1 has no terminated container to read: %+v", n)

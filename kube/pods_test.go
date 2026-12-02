@@ -15,12 +15,15 @@ const podList = `{"items":[
  {"metadata":{"namespace":"t-1","name":"fn-a-00002-deployment-y","deletionTimestamp":"2026-11-30T09:00:00Z","labels":{"titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V2"}},
   "status":{"phase":"Running"},
   "spec":{"containers":[{"name":"user-container","resources":{"limits":{"memory":"1Gi"}}},{"name":"queue-proxy","resources":{}}]}},
+ {"metadata":{"namespace":"t-2","name":"fn-c-function-container-only","labels":{"titan/tenant-id":"T2","titan/function-id":"F2","titan/version-id":"V3"}},
+  "status":{"phase":"Running"},
+  "spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"2Gi"}}}]}},
  {"metadata":{"namespace":"t-3","name":"no-limit","labels":{"titan/tenant-id":"T3","titan/function-id":"F3","titan/version-id":"V4"}},
   "status":{"phase":"Running"},
   "spec":{"containers":[{"name":"user-container","resources":{}}]}}
 ]}`
 
-func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPods_AndReadsTheMemoryOfTheFunctionsContainer(t *testing.T) {
+func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPodsAndTheCronRuns_AndReadsTheMemoryOfTheFunctionsContainer(t *testing.T) {
 	var query string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/pods" {
@@ -46,7 +49,9 @@ func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPods_AndReadsTh
 		}
 	}
 	// The memory is the function's container's, not a sidecar's (the queue-proxy of the first pod has a limit of its own).
-	// A pod with no memory limit is left out: it cannot be priced, and the LimitRange gives every container one.
+	// A pod with no memory limit is left out: it cannot be priced, and the LimitRange gives every container one. So is a pod
+	// whose only container is named "function": the cron template names its container so, and a cron run is billed when it
+	// ends (FinishedRuns), not as an instance.
 	if len(pods) != 2 {
 		t.Fatalf("pods = %+v", pods)
 	}
