@@ -50,8 +50,7 @@ func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPodsAndTheCronR
 	}
 	// The memory is the function's container's, not a sidecar's (the queue-proxy of the first pod has a limit of its own).
 	// A pod with no memory limit is left out: it cannot be priced, and the LimitRange gives every container one. So is a pod
-	// whose only container is named "function": the cron template names its container so, and a cron run is billed when it
-	// ends (FinishedRuns), not as an instance.
+	// whose only container is named "function": the memory is read from the container Knative names user-container.
 	if len(pods) != 2 {
 		t.Fatalf("pods = %+v", pods)
 	}

@@ -44,12 +44,13 @@ var plausibleStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 type runPodKey struct{ namespace, job string }
 
 // FinishedRuns lists the runs of the worker's CronJobs that have ended, with the time each ran. A Job ends with a Complete
-// or a Failed condition (FailureTarget only says it is heading there: its pods are not gone yet); the time is read from the
+// or a Failed condition (FailureTarget only says it is heading there: its pods are still terminating); the time is read from the
 // function container of the Job's pod, which a Job keeps after it ended (CronJob history limit). A run stopped at its
 // deadline may have no pod to read: read 4 s after Failed on the dev function cluster on 2026-12-02 there was none, while
 // with the real adapter the pod stayed 16 s after Failed (titan-ops features/ovc-function/design.md#function-logs-dev). When
-// no container shows its time, it ran as long as the deadline, which counts from the Job's start: a few seconds more than
-// the container's, and a minute more when that crosses a minute. A Job that is still running, names no function, or whose
+// no pod is left, it ran as long as the deadline, which counts from the Job's start: a few seconds more than the container's,
+// and a minute more when that crosses a minute. A pod that is left and shows no time (the code never started) is not billed,
+// deadline or not. A Job that is still running, names no function, or whose
 // function container has no memory limit is no run to bill. A read of either list that fails fails the read: runs counted
 // without their pods would be billed as unknown, and lost.
 func (c *Client) FinishedRuns(ctx context.Context) ([]RunUsage, error) {
@@ -113,7 +114,9 @@ func (c *Client) FinishedRuns(ctx context.Context) ([]RunUsage, error) {
 		return nil, err
 	}
 	ranFor := map[runPodKey]time.Duration{}
+	hasPod := map[runPodKey]bool{}
 	for _, pod := range pods.Items {
+		hasPod[runPodKey{pod.Metadata.Namespace, pod.Metadata.Labels[LabelJobName]}] = true
 		for _, container := range pod.Status.ContainerStatuses {
 			terminated := container.State.Terminated
 			if container.Name != "function" || terminated == nil || terminated.StartedAt.Before(plausibleStart) || terminated.FinishedAt.Before(terminated.StartedAt) {
@@ -153,7 +156,7 @@ func (c *Client) FinishedRuns(ctx context.Context) ([]RunUsage, error) {
 		}
 		if duration, found := ranFor[runPodKey{job.Metadata.Namespace, job.Metadata.Name}]; found {
 			run.Duration, run.Ran = duration, true
-		} else if deadlineExceeded && job.Spec.ActiveDeadlineSeconds > 0 {
+		} else if !hasPod[runPodKey{job.Metadata.Namespace, job.Metadata.Name}] && deadlineExceeded && job.Spec.ActiveDeadlineSeconds > 0 {
 			run.Duration, run.Ran = time.Duration(job.Spec.ActiveDeadlineSeconds)*time.Second, true
 		}
 		runs = append(runs, run)

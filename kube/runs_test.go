@@ -11,8 +11,8 @@ import (
 
 // Jobs and pods in the shapes the API server wrote on the dev function cluster on 2026-12-02 (a run's Job ends with a Complete
 // or Failed condition, its pod keeps the container's terminated state, the pod of a run that hit its deadline may be gone),
-// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, multi,
-// backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other namespace.
+// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, dstart,
+// multi, backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other namespace.
 const runJobs = `{"items":[
  {"metadata":{"namespace":"t-1","name":"ok-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V1"}},
   "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
@@ -61,7 +61,10 @@ const runJobs = `{"items":[
   "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
  {"metadata":{"namespace":"t-5","name":"falsecond-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
   "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
-  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"False","lastTransitionTime":"2026-12-02T15:00:25Z"}]}}
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"False","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"dstart-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":1,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:04Z"}]}}
 ]}`
 
 const runPods = `{"items":[
@@ -84,7 +87,9 @@ const runPods = `{"items":[
  {"metadata":{"namespace":"t-5","name":"multi-1-b","labels":{"batch.kubernetes.io/job-name":"multi-1"}},
   "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:14Z"}}}]}},
  {"metadata":{"namespace":"t-5","name":"backwards-1-abc","labels":{"batch.kubernetes.io/job-name":"backwards-1"}},
-  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:05Z"}}}]}}
+  "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:05Z"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"dstart-1-abc","labels":{"batch.kubernetes.io/job-name":"dstart-1"}},
+  "status":{"phase":"Failed","containerStatuses":[{"name":"function","state":{"waiting":{"reason":"ContainerCreating"}}}]}}
 ]}`
 
 func runsServer(t *testing.T, jobs, pods string) (*Client, *[]string) {
@@ -136,7 +141,7 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 			t.Errorf("%s is no ended run to count: %+v", absent, byName[absent])
 		}
 	}
-	if len(runs) != 11 {
+	if len(runs) != 12 {
 		t.Fatalf("runs = %+v", runs)
 	}
 
@@ -144,7 +149,8 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	if ok.Namespace != "t-1" || ok.TenantId != "T1" || ok.FunctionId != "F1" || ok.VersionId != "V1" || ok.MemoryMiB != 128 {
 		t.Errorf("who ran = %+v", ok)
 	}
-	// The time the code ran is the container's (6 s here), not the Job's (13 s: it holds the sandbox's start and end).
+	// The time the code ran is the container's (6 s here), not the Job's (13 s: it holds the sandbox's start and end), and the
+	// pod is the one of the Job's own namespace: the pod of another namespace's Job of the same name ran 50 minutes.
 	if !ok.Ran || ok.Duration != 6*time.Second {
 		t.Errorf("ok-1 ran %v (ran %v), want 6s", ok.Duration, ok.Ran)
 	}
@@ -161,13 +167,18 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	}
 
 	// A run stopped at its deadline with no pod to read ran as long as the deadline. It ends at the Failed condition (14:21:46),
-	// not at FailureTarget (14:21:43): only then are its pods being gone.
+	// not at FailureTarget (14:21:43): only then have its pods terminated.
 	if d := byName["deadline-1"]; !d.Ran || d.Duration != 20*time.Second || !d.EndedAt.Equal(time.Date(2026, 12, 2, 14, 21, 46, 0, time.UTC)) {
 		t.Errorf("deadline-1 = %+v", d)
 	}
 	// A run stopped at its deadline whose pod is still there is read from the container (15 s), not from the deadline (20 s).
 	if d := byName["dpod-1"]; !d.Ran || d.Duration != 15*time.Second {
 		t.Errorf("dpod-1 = %+v", d)
+	}
+	// A run stopped at its deadline whose pod is there and shows the code never started (the sandbox was still being made) is
+	// no run to bill: the deadline is the time only when no pod is left to say.
+	if d := byName["dstart-1"]; d.Ran {
+		t.Errorf("dstart-1 has a pod whose container never started: %+v", d)
 	}
 	// A deadline of 0 is no deadline to bill from.
 	if n := byName["nodeadline-1"]; n.Ran {
@@ -193,8 +204,6 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	if z := byName["zero-1"]; !z.Ran || z.Duration != 0 || z.MemoryMiB != 2048 {
 		t.Errorf("zero-1 = %+v", z)
 	}
-	// The pod of a Job is the one of its own namespace: the pod of another namespace's Job of the same name (50 minutes) is
-	// not its (ok-1 above is 6 s, not 50 min 6 s).
 	// A Job that is Complete while its pod shows no terminated container: the time is unknown, nothing to bill.
 	if n := byName["nocontainer-1"]; n.Ran {
 		t.Errorf("nocontainer-1 has no terminated container to read: %+v", n)

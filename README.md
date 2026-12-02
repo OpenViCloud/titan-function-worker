@@ -37,12 +37,13 @@ Every minute another loop lists the pods of every function that are `Running` (a
 held until it is gone; pull pods and the pods of cron runs are not counted) and sends the control plane one batch, `POST
 /internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive, plus the
 minutes of the cron runs that ended in the minute before: a run is billed when its Job ends, for the time its container ran
-rounded up to the minute and one at least. A run stopped at its deadline with no container left to read is billed for the
-deadline; a run whose time cannot be read (its pod shows the code never started, or it ended with no pod and not at its
-deadline) is not billed. If the cluster's pods or runs cannot be read, the cycle sends nothing. The batch is stamped with the minute it falls in, and the control plane's meter bills one
-minute of each instance a batch counts (titan-ops features/ovc-function/design.md#function-billing). A cluster with no
-instance still sends its batch, with no count: the control plane reads it as the count being alive (titan-ops
-features/billing/metering/design.md#meter-liveness). The interval is not a setting.
+rounded up to the minute and one at least. A run stopped at its deadline with no pod left is billed for the deadline; a run
+whose time cannot be read (a pod is left that shows the code never started, or no pod is left and the Job did not stop at its
+deadline) is not billed. If the cluster's pods or runs cannot be read, the cycle sends nothing. The batch is stamped with the
+minute it falls in, and the control plane's meter bills one minute of each instance a batch counts (titan-ops
+features/ovc-function/design.md#function-billing). A cluster with no instance still sends its batch, with no count: the
+control plane reads it as the count being alive (titan-ops features/billing/metering/design.md#meter-liveness). The interval
+is not a setting.
 
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
