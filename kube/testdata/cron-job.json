@@ -12,7 +12,7 @@
   },
   "spec": {
     "concurrencyPolicy": "Forbid",
-    "failedJobsHistoryLimit": 1,
+    "failedJobsHistoryLimit": 5,
     "jobTemplate": {
       "metadata": {
         "labels": {
@@ -127,7 +127,7 @@
     },
     "schedule": "*/5 * * * *",
     "startingDeadlineSeconds": 60,
-    "successfulJobsHistoryLimit": 1,
+    "successfulJobsHistoryLimit": 5,
     "timeZone": "Etc/UTC"
   }
 }

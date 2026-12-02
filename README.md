@@ -34,12 +34,14 @@ each run the Job controller stopped at its deadline (`DeadlineExceeded`) gets on
 written once. A run killed at its timeout prints nothing itself.
 
 Every minute another loop lists the pods of every function that are `Running` (a pod being deleted still is: its microVM is
-held until it is gone; pull pods are not counted) and sends the control plane one batch, `POST
-/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive. The batch
-is stamped with the minute it falls in, and the control plane's meter bills one minute of each instance a batch counts
-(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance still sends its batch, with no
-count: the control plane reads it as the count being alive (titan-ops features/billing/metering/design.md#meter-liveness).
-The interval is not a setting.
+held until it is gone; pull pods and the pods of cron runs are not counted) and sends the control plane one batch, `POST
+/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive, plus the
+minutes of the cron runs that ended in the minute before: a run is billed when its Job ends, for the time its container ran
+rounded up to the minute and one at least, or the Job's deadline when it was stopped there and no pod is left, and not at
+all when its code never started. The batch is stamped with the minute it falls in, and the control plane's meter bills one
+minute of each instance a batch counts (titan-ops features/ovc-function/design.md#function-billing). A cluster with no
+instance still sends its batch, with no count: the control plane reads it as the count being alive (titan-ops
+features/billing/metering/design.md#meter-liveness). The interval is not a setting.
 
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
