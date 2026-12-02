@@ -342,12 +342,15 @@ func CronJob(v FunctionVersion) (Object, error) {
 		"apiVersion": "batch/v1", "kind": "CronJob",
 		"metadata": map[string]any{"name": function + "-cron", "namespace": namespace, "labels": functionLabels},
 		"spec": map[string]any{
-			"schedule":                   v.Schedule,
-			"timeZone":                   "Etc/UTC",
-			"concurrencyPolicy":          "Forbid",
-			"startingDeadlineSeconds":    60,
-			"successfulJobsHistoryLimit": 1,
-			"failedJobsHistoryLimit":     1,
+			"schedule":                v.Schedule,
+			"timeZone":                "Etc/UTC",
+			"concurrencyPolicy":       "Forbid",
+			"startingDeadlineSeconds": 60,
+			// Five runs, not one: with one, a run's pod is gone within seconds of the next run's start (a per-minute cron's
+			// finished pod was seen at six polls 10 s apart and gone at the seventh, 3 s runs on dev 2026-12-02), so a count at a
+			// phase in that gap never sees it (FinishedRuns). A Job also goes 300 s after it ended (ttlSecondsAfterFinished).
+			"successfulJobsHistoryLimit": 5,
+			"failedJobsHistoryLimit":     5,
 			"jobTemplate": map[string]any{"metadata": map[string]any{"labels": jobLabels}, "spec": map[string]any{
 				"backoffLimit":            0,
 				"activeDeadlineSeconds":   v.TimeoutSeconds,

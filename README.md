@@ -34,12 +34,16 @@ each run the Job controller stopped at its deadline (`DeadlineExceeded`) gets on
 written once. A run killed at its timeout prints nothing itself.
 
 Every minute another loop lists the pods of every function that are `Running` (a pod being deleted still is: its microVM is
-held until it is gone; pull pods are not counted) and sends the control plane one batch, `POST
-/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive. The batch
-is stamped with the minute it falls in, and the control plane's meter bills one minute of each instance a batch counts
-(titan-ops features/ovc-function/design.md#function-billing). A cluster with no instance still sends its batch, with no
-count: the control plane reads it as the count being alive (titan-ops features/billing/metering/design.md#meter-liveness).
-The interval is not a setting.
+held until it is gone; pull pods and the pods of cron runs are not counted) and sends the control plane one batch, `POST
+/internal/clusters/{clusterId}/function-usage`: for each function and memory limit, how many instances are alive, plus the
+minutes of the cron runs that ended in the minute before: a run is billed when its Job ends, for the time its container ran
+rounded up to the minute and one at least. A run stopped at its deadline with no pod left is billed for the deadline; a run
+whose time cannot be read (a pod is left that shows the code never started, or no pod is left and the Job did not stop at its
+deadline) is not billed. If the cluster's pods or runs cannot be read, the cycle sends nothing. The batch is stamped with the
+minute it falls in, and the control plane's meter bills one minute of each instance a batch counts (titan-ops
+features/ovc-function/design.md#function-billing). A cluster with no instance still sends its batch, with no count: the
+control plane reads it as the count being alive (titan-ops features/billing/metering/design.md#meter-liveness). The interval
+is not a setting.
 
 `kube/manifest.go` also holds the three templates every function object on the cluster comes from
 (titan-ops features/ovc-function/design.md#k8s-templates): a tenant's namespace with its NetworkPolicies, ResourceQuota,
@@ -66,7 +70,7 @@ pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 | `POLL_INTERVAL` | `2s` | How often an idle worker asks for a command |
 | `RECONCILE_INTERVAL` | `2m` | How often the reconciler reads the cluster |
 | `VICTORIALOGS_URL`, `VICTORIALOGS_USERNAME`, `VICTORIALOGS_PASSWORD` | none | The function cluster's VictoriaLogs and its Basic Auth: all three, or none (no run's stop is written) |
-| `RUNS_INTERVAL` | `30s` | How often the runs of the CronJobs are read: template 3 keeps one failed run, so a run's Job may be gone a minute after it failed |
+| `RUNS_INTERVAL` | `30s` | How often the runs of the CronJobs are read: template 3 keeps five runs of each kind and a Job goes 300 s after it ended, so a run's Job may be gone five minutes after it failed |
 | `POD_CIDRS`, `SERVICE_CIDRS`, `NODE_CIDRS` | required | The cluster's pod, service and node ranges, comma-separated: a tenant's pod may not reach them (template 1's egress). Each family of the pods needs its service and node range |
 
 Image: `ghcr.io/openvicloud/titan-function-worker:<full commit sha>`, linux/amd64, published from `main` once the tests

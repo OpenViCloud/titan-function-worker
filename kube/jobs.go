@@ -59,7 +59,7 @@ func (c *Client) WorkerJobs(ctx context.Context) ([]JobState, error) {
 			VersionId: item.Metadata.Labels[LabelVersionId], DeadlineSeconds: item.Spec.ActiveDeadlineSeconds,
 			Logged: item.Metadata.Annotations[AnnotationRunLogged] == "true",
 		}
-		// Failed, not FailureTarget: the Job controller sets Failed once the run's pods are gone.
+		// Failed, not FailureTarget: the Job controller sets Failed once the run's pods have terminated.
 		for _, condition := range item.Status.Conditions {
 			if condition.Type == "Failed" && condition.Status == "True" && condition.Reason == "DeadlineExceeded" {
 				job.DeadlineExceededAt = condition.LastTransitionTime.UTC()

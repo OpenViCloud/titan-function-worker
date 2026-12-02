@@ -15,7 +15,7 @@ const podList = `{"items":[
  {"metadata":{"namespace":"t-1","name":"fn-a-00002-deployment-y","deletionTimestamp":"2026-11-30T09:00:00Z","labels":{"titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V2"}},
   "status":{"phase":"Running"},
   "spec":{"containers":[{"name":"user-container","resources":{"limits":{"memory":"1Gi"}}},{"name":"queue-proxy","resources":{}}]}},
- {"metadata":{"namespace":"t-2","name":"fn-b-cron-1-abc","labels":{"titan/tenant-id":"T2","titan/function-id":"F2","titan/version-id":"V3"}},
+ {"metadata":{"namespace":"t-2","name":"fn-c-function-container-only","labels":{"titan/tenant-id":"T2","titan/function-id":"F2","titan/version-id":"V3"}},
   "status":{"phase":"Running"},
   "spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"2Gi"}}}]}},
  {"metadata":{"namespace":"t-3","name":"no-limit","labels":{"titan/tenant-id":"T3","titan/function-id":"F3","titan/version-id":"V4"}},
@@ -23,7 +23,7 @@ const podList = `{"items":[
   "spec":{"containers":[{"name":"user-container","resources":{}}]}}
 ]}`
 
-func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPods_AndReadsTheMemoryOfTheFunctionsContainer(t *testing.T) {
+func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPodsAndTheCronRuns_AndReadsTheMemoryOfTheFunctionsContainer(t *testing.T) {
 	var query string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/pods" {
@@ -41,15 +41,17 @@ func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPods_AndReadsTh
 	}
 
 	// The API server does the selecting: a function's pods have the id label, a pull pod (which carries it too) the
-	// pull-attempt label, and a pod that is not Running holds no sandbox.
-	for _, want := range []string{"titan%2Ffunction-id", "%21titan%2Fpull-attempt", "status.phase%3DRunning"} {
+	// pull-attempt label, a pod of a cron run (which carries it too) the job-name label (a run is counted when it ends:
+	// FinishedRuns), and a pod that is not Running holds no sandbox.
+	for _, want := range []string{"titan%2Ffunction-id", "%21titan%2Fpull-attempt", "%21batch.kubernetes.io%2Fjob-name", "status.phase%3DRunning"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("query %q lacks %q", query, want)
 		}
 	}
 	// The memory is the function's container's, not a sidecar's (the queue-proxy of the first pod has a limit of its own).
-	// A pod with no memory limit is left out: it cannot be priced, and the LimitRange gives every container one.
-	if len(pods) != 3 {
+	// A pod with no memory limit is left out: it cannot be priced, and the LimitRange gives every container one. So is a pod
+	// whose only container is named "function": the memory is read from the container Knative names user-container.
+	if len(pods) != 2 {
 		t.Fatalf("pods = %+v", pods)
 	}
 	byName := map[string]PodUsage{}
@@ -62,10 +64,6 @@ func TestFunctionPods_AsksForTheRunningPodsOfFunctionsLessThePullPods_AndReadsTh
 	// A pod being deleted is still Running: its microVM is held until it is gone.
 	if p := byName["fn-a-00002-deployment-y"]; p.MemoryMiB != 1024 {
 		t.Errorf("the terminating pod = %+v", p)
-	}
-	// The cron template names its container "function", Knative names the container of an HTTP function "user-container".
-	if p := byName["fn-b-cron-1-abc"]; p.MemoryMiB != 2048 {
-		t.Errorf("the cron pod = %+v", p)
 	}
 }
 

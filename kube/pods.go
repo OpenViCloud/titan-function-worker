@@ -19,9 +19,10 @@ type PodUsage struct {
 }
 
 // FunctionPods lists the pods of every function in every namespace that hold a sandbox: Running, so a pod that is being
-// deleted still counts (its microVM is held until the pod is gone), and not a pull pod, which carries the function's labels
-// too (pull-attempt) and is the platform's. A pod with no memory limit on its function's container is left out: it cannot
-// be priced, and the namespace's LimitRange gives every container one.
+// deleted still counts (its microVM is held until the pod is gone), and neither a pull pod, which carries the function's
+// labels too (pull-attempt) and is the platform's, nor the pod of a cron run (job-name), which is billed when it ends
+// (FinishedRuns). A pod with no memory limit on its function's container is left out: it cannot be priced, and the
+// namespace's LimitRange gives every container one.
 func (c *Client) FunctionPods(ctx context.Context) ([]PodUsage, error) {
 	var list struct {
 		Items []struct {
@@ -41,7 +42,7 @@ func (c *Client) FunctionPods(ctx context.Context) ([]PodUsage, error) {
 		} `json:"items"`
 	}
 	query := url.Values{
-		"labelSelector": {LabelFunctionId + ",!" + LabelPullAttempt},
+		"labelSelector": {LabelFunctionId + ",!" + LabelPullAttempt + ",!" + LabelJobName},
 		"fieldSelector": {"status.phase=Running"},
 	}
 	if err := c.GetJSON(ctx, "/api/v1/pods?"+query.Encode(), &list); err != nil {
@@ -51,8 +52,8 @@ func (c *Client) FunctionPods(ctx context.Context) ([]PodUsage, error) {
 	for _, item := range list.Items {
 		memory := 0
 		for _, container := range item.Spec.Containers {
-			// Knative names the container of an HTTP function user-container, the CronJob template names it function.
-			if container.Name != "user-container" && container.Name != "function" {
+			// Knative names the container of an HTTP function user-container.
+			if container.Name != "user-container" {
 				continue
 			}
 			if mib, ok := memoryMiB(container.Resources.Limits["memory"]); ok {

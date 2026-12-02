@@ -69,7 +69,7 @@ func main() {
 	}
 	// The instances alive, counted every minute for the meter; the same loop as the reconciler, a pass of its own.
 	running = append(running, reconcile.NewRunner(cp, loaded.clusterId, usageCounters(cluster), usageEvery, logger))
-	// Its own interval: a run's Job may be gone a minute after it failed (template 3 keeps one failed run).
+	// Its own interval: a run's Job goes 300 s after it ended at the latest (template 3 keeps five runs of each kind).
 	if loaded.logs != nil {
 		store := victorialogs.New(loaded.logs.url, loaded.logs.username, loaded.logs.password, &http.Client{Timeout: 30 * time.Second})
 		running = append(running, reconcile.NewRunner(cp, loaded.clusterId, runLoggers(cluster, store), loaded.runsInterval, logger))
