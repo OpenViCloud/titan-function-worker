@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-// Jobs and pods in the shapes the API server wrote on the dev function cluster on 2026-12-02 (a run's Job ends with a Complete
-// or Failed condition, its pod keeps the container's terminated state, the pod of a run that hit its deadline may be gone),
-// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, dstart, dnostatus,
-// multi, backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other namespace.
+// Jobs and pods in the shapes the API server wrote on the dev function cluster on 2026-12-02 (a run's Job ends with a
+// Complete or Failed condition, its pod keeps the container's terminated state, the pod of a run that hit its deadline may
+// be gone), plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod,
+// dstart, dnostatus, multi, backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other
+// namespace.
 const runJobs = `{"items":[
  {"metadata":{"namespace":"t-1","name":"ok-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V1"}},
   "spec":{"activeDeadlineSeconds":60,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
@@ -185,8 +186,8 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	if d := byName["dstart-1"]; d.Ran {
 		t.Errorf("dstart-1 has a pod whose container never started: %+v", d)
 	}
-	// The same with a pod that reports no container at all (killed before the kubelet said anything): a pod that is left is
-	// the answer, whatever it holds.
+	// The same with a pod that reports no container at all (a shape made up for this test): a pod that is left is the answer,
+	// whatever it holds.
 	if d := byName["dnostatus-1"]; d.Ran {
 		t.Errorf("dnostatus-1 has a pod with no container status: %+v", d)
 	}
