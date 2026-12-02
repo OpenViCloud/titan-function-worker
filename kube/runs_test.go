@@ -11,7 +11,7 @@ import (
 
 // Jobs and pods in the shapes the API server wrote on the dev function cluster on 2026-12-02 (a run's Job ends with a Complete
 // or Failed condition, its pod keeps the container's terminated state, the pod of a run that hit its deadline may be gone),
-// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, dstart,
+// plus edge cases made up for these tests: the lost, running, ending, nolimit, nofunction, nocontainer, dpod, dstart, dnostatus,
 // multi, backwards, nodeadline and falsecond Jobs, the sidecar container and the pod of the other namespace.
 const runJobs = `{"items":[
  {"metadata":{"namespace":"t-1","name":"ok-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T1","titan/function-id":"F1","titan/version-id":"V1"}},
@@ -64,7 +64,10 @@ const runJobs = `{"items":[
   "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Complete","status":"False","lastTransitionTime":"2026-12-02T15:00:25Z"}]}},
  {"metadata":{"namespace":"t-5","name":"dstart-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
   "spec":{"activeDeadlineSeconds":1,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
-  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:04Z"}]}}
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:04Z"}]}},
+ {"metadata":{"namespace":"t-5","name":"dnostatus-1","labels":{"app.kubernetes.io/managed-by":"titan-function-worker","titan/tenant-id":"T5","titan/function-id":"F5","titan/version-id":"V6"}},
+  "spec":{"activeDeadlineSeconds":30,"template":{"spec":{"containers":[{"name":"function","resources":{"limits":{"memory":"128Mi"}}}]}}},
+  "status":{"startTime":"2026-12-02T15:00:00Z","conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded","lastTransitionTime":"2026-12-02T15:00:33Z"}]}}
 ]}`
 
 const runPods = `{"items":[
@@ -89,7 +92,9 @@ const runPods = `{"items":[
  {"metadata":{"namespace":"t-5","name":"backwards-1-abc","labels":{"batch.kubernetes.io/job-name":"backwards-1"}},
   "status":{"phase":"Succeeded","containerStatuses":[{"name":"function","state":{"terminated":{"exitCode":0,"startedAt":"2026-12-02T15:00:10Z","finishedAt":"2026-12-02T15:00:05Z"}}}]}},
  {"metadata":{"namespace":"t-5","name":"dstart-1-abc","labels":{"batch.kubernetes.io/job-name":"dstart-1"}},
-  "status":{"phase":"Failed","containerStatuses":[{"name":"function","state":{"waiting":{"reason":"ContainerCreating"}}}]}}
+  "status":{"phase":"Failed","containerStatuses":[{"name":"function","state":{"waiting":{"reason":"ContainerCreating"}}}]}},
+ {"metadata":{"namespace":"t-5","name":"dnostatus-1-abc","labels":{"batch.kubernetes.io/job-name":"dnostatus-1"}},
+  "status":{"phase":"Failed"}}
 ]}`
 
 func runsServer(t *testing.T, jobs, pods string) (*Client, *[]string) {
@@ -141,7 +146,7 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 			t.Errorf("%s is no ended run to count: %+v", absent, byName[absent])
 		}
 	}
-	if len(runs) != 12 {
+	if len(runs) != 13 {
 		t.Fatalf("runs = %+v", runs)
 	}
 
@@ -179,6 +184,11 @@ func TestFinishedRuns_ReadsTheEndedJobsOfTheWorkersCronJobs_AndTheirPods(t *test
 	// no run to bill: the deadline is the time only when no pod is left to say.
 	if d := byName["dstart-1"]; d.Ran {
 		t.Errorf("dstart-1 has a pod whose container never started: %+v", d)
+	}
+	// The same with a pod that reports no container at all (killed before the kubelet said anything): a pod that is left is
+	// the answer, whatever it holds.
+	if d := byName["dnostatus-1"]; d.Ran {
+		t.Errorf("dnostatus-1 has a pod with no container status: %+v", d)
 	}
 	// A deadline of 0 is no deadline to bill from.
 	if n := byName["nodeadline-1"]; n.Ran {
