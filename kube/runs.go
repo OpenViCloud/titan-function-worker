@@ -37,9 +37,9 @@ func (r RunUsage) Minutes() int {
 	return minutes
 }
 
-// codeNeverStarted: a container that never started reports startedAt as the epoch (measured on dev 2026-12-02: StartError),
+// plausibleStart: a container that never started reports startedAt as the epoch (measured on dev 2026-12-02: StartError),
 // and a pod that was not read at all as the zero time.
-var codeNeverStarted = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+var plausibleStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 type runPodKey struct{ namespace, job string }
 
@@ -113,7 +113,7 @@ func (c *Client) FinishedRuns(ctx context.Context) ([]RunUsage, error) {
 	for _, pod := range pods.Items {
 		for _, container := range pod.Status.ContainerStatuses {
 			terminated := container.State.Terminated
-			if container.Name != "function" || terminated == nil || terminated.StartedAt.Before(codeNeverStarted) || terminated.FinishedAt.Before(terminated.StartedAt) {
+			if container.Name != "function" || terminated == nil || terminated.StartedAt.Before(plausibleStart) || terminated.FinishedAt.Before(terminated.StartedAt) {
 				continue
 			}
 			ranFor[runPodKey{pod.Metadata.Namespace, pod.Metadata.Labels[LabelJobName]}] += terminated.FinishedAt.Sub(terminated.StartedAt)
