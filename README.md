@@ -80,9 +80,9 @@ pass; the CI run's summary carries its digest.
 
 | Path | Role |
 |---|---|
-| `main.go` | The one place that knows every package: routes each command kind and starts the command loop, the reconciler, the count of the instances alive and, with a log store, the loop of the runs |
+| `main.go` | The one place that knows every package: routes each command kind and starts the command loop, the reconciler, the count of the instance-minutes (instances alive and cron runs) and, with a log store, the loop of the runs |
 | `loop/command`, `loop/reconcile` | Lease, retry and log each command · the reconcile cycle in this worker's cluster; know no resource |
-| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler; `resource/function/runs.go`, the line of each run stopped at its timeout, and `resource/function/usage.go`, the count of the instances alive, are passes on an interval, not commands |
+| `resource/<resource>/` | One resource each: a file per verb, its report and its reconciler; `resource/function/runs.go`, the line of each run stopped at its timeout, and `resource/function/usage.go`, the count of the instance-minutes, are passes on an interval, not commands |
 | `kube/` | The port to the API server (server-side apply as `titan-function-worker`, a suspension as `titan-function-worker-suspension`), and every name and manifest Titan puts on the cluster |
 | `controlplane/` | Calls the control plane's `/internal` |
 | `victorialogs/` | Writes lines into the function cluster's VictoriaLogs |
