@@ -75,6 +75,7 @@ func TestPathOf_EachKindTheWorkerWrites(t *testing.T) {
 		"/apis/networking.k8s.io/v1/namespaces/t/networkpolicies/x": object("networking.k8s.io/v1", "NetworkPolicy", "t"),
 		"/apis/batch/v1/namespaces/t/cronjobs/x":                    object("batch/v1", "CronJob", "t"),
 		"/apis/serving.knative.dev/v1/namespaces/t/services/x":      object("serving.knative.dev/v1", "Service", "t"),
+		"/apis/serving.knative.dev/v1/namespaces/t/revisions/x":     object("serving.knative.dev/v1", "Revision", "t"),
 	} {
 		if got, err := PathOf(given); err != nil || got != want {
 			t.Errorf("%v: %q %v, want %q", given, got, err, want)

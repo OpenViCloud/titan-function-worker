@@ -74,6 +74,15 @@ func (s *Suspension) Run(ctx context.Context, leased command.Leased, logger *slo
 		if err := s.cluster.ApplyAs(ctx, kube.ServiceSuspension(namespace, function, s.suspended), kube.FieldManagerSuspension); err != nil {
 			return fmt.Errorf("apply the Knative Service's visibility: %w", err)
 		}
+		// Instances kept running with no request (a min) are what a suspension must stop: the min stays on the
+		// template, and the serving revision's min-scale goes to zero or back to it. A template with no min keeps no
+		// instance, and a Service with no revision serving yet has nothing to scale.
+		if service.TemplateMinScale != "" && service.TemplateMinScale != "0" && service.LatestReadyRevision != "" {
+			object := kube.RevisionSuspension(namespace, service.LatestReadyRevision, s.suspended, service.TemplateMinScale)
+			if err := s.cluster.ApplyAs(ctx, object, kube.FieldManagerSuspension); err != nil {
+				return fmt.Errorf("apply the serving revision's min-scale: %w", err)
+			}
+		}
 	}
 	cron, err := s.cluster.CronJob(ctx, namespace, function)
 	if err != nil {
