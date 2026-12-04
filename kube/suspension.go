@@ -30,7 +30,7 @@ func ServiceSuspension(namespace, function string, suspended bool) Object {
 }
 
 // AnnotationMinScale is how many instances Knative keeps running with no request: on the Service's template for a
-// revision to be made with it, and on a Revision, where the autoscaler follows a change at once.
+// revision to be made with it, and on a Revision, where a change is followed without a new revision.
 const AnnotationMinScale = "autoscaling.knative.dev/min-scale"
 
 // RevisionSuspension is the part of a function's serving Revision a suspension owns: its min-scale, zero while the
