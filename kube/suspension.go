@@ -5,9 +5,10 @@ import (
 	"net/url"
 )
 
-// FieldManagerSuspension owns what a tenant's suspension puts on a function: the Service's visibility label and the
-// CronJob's suspend. A deploy applies as FieldManager, whose objects hold neither, so it leaves them; a resume applies
-// the same objects without the label and with suspend false, which takes off what the suspension set
+// FieldManagerSuspension owns what a tenant's suspension puts on a function: the Service's visibility label, the
+// CronJob's suspend, and the min-scale of the revision that serves. A deploy applies as FieldManager, whose objects
+// hold none of them, so it leaves them; a resume applies the same objects without the label, with suspend false and
+// with the template's min-scale, which takes off what the suspension set
 // (titan-ops features/ovc-function/design.md#function-lifecycle).
 const FieldManagerSuspension = "titan-function-worker-suspension"
 
@@ -26,6 +27,25 @@ func ServiceSuspension(namespace, function string, suspended bool) Object {
 		metadata["labels"] = map[string]any{LabelVisibility: VisibilityClusterLocal}
 	}
 	return Object{"apiVersion": "serving.knative.dev/v1", "kind": "Service", "metadata": metadata}
+}
+
+// AnnotationMinScale is how many instances Knative keeps running with no request: on the Service's template for a
+// revision to be made with it, and on a Revision, where a change is followed without a new revision.
+const AnnotationMinScale = "autoscaling.knative.dev/min-scale"
+
+// RevisionSuspension is the part of a function's serving Revision a suspension owns: its min-scale, zero while the
+// tenant is suspended so that no instance is kept, and the template's own min-scale otherwise (zero when the template
+// names none). The autoscaler follows a change of it on a running Revision, so no new revision is made (titan-ops
+// features/ovc-function/design.md#function-lifecycle). Applied only to a Revision that is there.
+func RevisionSuspension(namespace, revision string, suspended bool, templateMinScale string) Object {
+	minScale := templateMinScale
+	if suspended || minScale == "" {
+		minScale = "0"
+	}
+	return Object{
+		"apiVersion": "serving.knative.dev/v1", "kind": "Revision",
+		"metadata": map[string]any{"name": revision, "namespace": namespace, "annotations": map[string]any{AnnotationMinScale: minScale}},
+	}
 }
 
 // CronJobSuspension is the part of a function's CronJob a suspension owns: its suspend.

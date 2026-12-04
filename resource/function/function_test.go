@@ -46,7 +46,8 @@ type fakeCluster struct {
 	goneAfter       int
 	deleted         map[string]int // a deleted Service's reads since
 	applied         []kube.Object
-	applyErr        map[string]error // by kind: the API server refuses that kind
+	revisionMin     map[string]string // by "namespace/revision": the min-scale a suspension left on the Revision
+	applyErr        map[string]error  // by kind: the API server refuses that kind
 	deletes         []string
 	listCalls       int
 }
@@ -54,7 +55,7 @@ type fakeCluster struct {
 func newFakeCluster(names ...string) *fakeCluster {
 	cluster := &fakeCluster{
 		pods: map[string]kube.PodState{}, services: map[string]kube.ServiceState{}, crons: map[string]kube.CronJobState{},
-		revisions:       map[string]kube.RevisionState{},
+		revisions: map[string]kube.RevisionState{}, revisionMin: map[string]string{},
 		revisionOnApply: kube.RevisionState{Exists: true, Ready: "True"}, deleted: map[string]int{},
 	}
 	for _, name := range names {
@@ -72,7 +73,7 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 	return c.ApplyAs(ctx, object, kube.FieldManager)
 }
 
-// ApplyAs as the suspension sets only what it owns: the Service's visibility, the CronJob's suspend.
+// ApplyAs as the suspension sets only what it owns: the Service's visibility, the CronJob's suspend, a Revision's min-scale.
 func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager string) error {
 	if err := c.applyErr[object["kind"].(string)]; err != nil {
 		return err
@@ -98,6 +99,9 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 			cron := c.crons[key]
 			cron.Suspend = spec["suspend"].(bool)
 			c.crons[key] = cron
+		case "Revision":
+			annotations, _ := metadata["annotations"].(map[string]any)
+			c.revisionMin[metadata["namespace"].(string)+"/"+name] = annotations["autoscaling.knative.dev/min-scale"].(string)
 		}
 		return nil
 	}
@@ -121,6 +125,7 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 		revision := spec["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)
 		service := c.services[key]
 		c.revisions[metadata["namespace"].(string)+"/"+revision] = c.revisionOnApply
+		service.TemplateMinScale, _ = spec["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)["autoscaling.knative.dev/min-scale"].(string)
 		service.Exists, service.TemplateRevision, service.LatestCreatedRevision = true, revision, revision
 		if c.revisionOnApply.Ready == "True" {
 			service.LatestReadyRevision = revision

@@ -235,6 +235,7 @@ var resourceOf = map[string]struct {
 	"networking.k8s.io/v1/NetworkPolicy": {"/apis/networking.k8s.io/v1", "networkpolicies", true},
 	"batch/v1/CronJob":                   {"/apis/batch/v1", "cronjobs", true},
 	"serving.knative.dev/v1/Service":     {"/apis/serving.knative.dev/v1", "services", true},
+	"serving.knative.dev/v1/Revision":    {"/apis/serving.knative.dev/v1", "revisions", true},
 }
 
 // PathOf is the API path of object, from its apiVersion, kind, namespace and name.

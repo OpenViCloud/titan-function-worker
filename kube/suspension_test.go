@@ -39,6 +39,10 @@ func TestSuspensionObjects_HoldOnlyWhatASuspensionOwns(t *testing.T) {
 			`{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"fnx-cron","namespace":"t-n"},"spec":{"suspend":true}}`},
 		"cron resumed": {CronJobSuspension("t-n", "fnx", false),
 			`{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"fnx-cron","namespace":"t-n"},"spec":{"suspend":false}}`},
+		"revision suspended": {RevisionSuspension("t-n", "fnx-v1", true, "3"),
+			`{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"annotations":{"autoscaling.knative.dev/min-scale":"0"},"name":"fnx-v1","namespace":"t-n"}}`},
+		"revision resumed": {RevisionSuspension("t-n", "fnx-v1", false, "3"),
+			`{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"annotations":{"autoscaling.knative.dev/min-scale":"3"},"name":"fnx-v1","namespace":"t-n"}}`},
 	} {
 		raw, _ := json.Marshal(test.got)
 		if string(raw) != test.want {
@@ -131,5 +135,19 @@ func TestMarkRunLogged_IsAMergePatchOfTheJobsAnnotation(t *testing.T) {
 	if sent.method != http.MethodPatch || sent.path != "/apis/batch/v1/namespaces/t-a/jobs/fnx-cron-29384" ||
 		sent.contentType != "application/merge-patch+json" || sent.body != `{"metadata":{"annotations":{"titan/run-logged":"true"}}}` {
 		t.Fatalf("request %+v", sent)
+	}
+}
+
+func TestKnativeService_ReadsTheMinScaleOfItsTemplate_AndNoAnnotationIsEmpty(t *testing.T) {
+	for annotations, want := range map[string]string{
+		`{"autoscaling.knative.dev/min-scale":"3","autoscaling.knative.dev/max-scale":"10"}`: "3",
+		`{"autoscaling.knative.dev/max-scale":"10"}`:                                         "",
+		`null`: "",
+	} {
+		client, _ := apiServer(t, http.StatusOK, `{"spec":{"template":{"metadata":{"name":"r","annotations":`+annotations+`}}}}`)
+		service, err := client.KnativeService(context.Background(), "t-n", "fnx")
+		if err != nil || !service.Exists || service.TemplateMinScale != want {
+			t.Errorf("annotations %s: %+v %v", annotations, service, err)
+		}
 	}
 }

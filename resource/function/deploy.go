@@ -57,9 +57,12 @@ type deployPayload struct {
 	MemoryMiB      int    `json:"memoryMiB"`
 	Cpu            string `json:"cpu"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
-	MaxInstances   int    `json:"maxInstances"`
-	Concurrency    int    `json:"concurrency"`
-	TenantQuota    struct {
+	// MinInstances: absent from a control plane that sends none, which is zero (titan-ops
+	// architecture/provider-and-worker.md#contract-changes).
+	MinInstances int `json:"minInstances"`
+	MaxInstances int `json:"maxInstances"`
+	Concurrency  int `json:"concurrency"`
+	TenantQuota  struct {
 		MemoryMiB int `json:"memoryMiB"`
 		Pods      int `json:"pods"`
 		Services  int `json:"services"`
@@ -126,7 +129,8 @@ type deployPlan struct {
 // every Ready node, the version's Secret with its environment, secret values and key hash, then template 2 unless the Service's
 // template already names the version's revision; once its revision is Ready and the Service's latest ready revision,
 // the version's CronJob (template 3) when it has a schedule, or no CronJob when it has none, then Done. A CronJob it
-// applies for a Service that is cluster-local (a suspended tenant's) is suspended as well. Deploying an older version
+// applies for a Service that is cluster-local (a suspended tenant's) is suspended as well, and so is the new
+// revision's min-scale when the version keeps instances running. Deploying an older version
 // serves that version again, under the function's current key generation
 // (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
@@ -174,8 +178,9 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 	version := kube.FunctionVersion{
 		TenantId: payload.TenantId, FunctionId: payload.FunctionId, VersionId: payload.VersionId,
 		Image: payload.Image, Handler: payload.Handler, MemoryMiB: payload.MemoryMiB, Cpu: payload.Cpu,
-		TimeoutSeconds: payload.TimeoutSeconds, MaxInstances: payload.MaxInstances, Concurrency: payload.Concurrency,
-		Schedule: payload.Schedule,
+		TimeoutSeconds: payload.TimeoutSeconds, MinInstances: payload.MinInstances, MaxInstances: payload.MaxInstances,
+		Concurrency: payload.Concurrency,
+		Schedule:    payload.Schedule,
 	}
 	if payload.Key != nil {
 		version.KeyGeneration, version.KeySha256 = payload.Key.Generation, payload.Key.Sha256
@@ -263,6 +268,14 @@ func (d *Deploy) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	service, err := d.waitReady(ctx, plan)
 	if err != nil {
 		return err
+	}
+	// A suspended tenant's Service keeps its visibility through the apply, but a revision made with a min starts
+	// its instances: take them off again, as the suspension did for the revision before it. The template keeps the
+	// real min, which the resume reads.
+	if service.ClusterLocal && plan.payload.MinInstances > 0 {
+		if err := d.cluster.ApplyAs(ctx, kube.RevisionSuspension(plan.namespace, plan.revision, true, ""), kube.FieldManagerSuspension); err != nil {
+			return fmt.Errorf("scale the new revision to zero for the suspended tenant: %w", err)
+		}
 	}
 	// After the revision is Ready: a deploy that fails leaves the schedule of the version before it.
 	if plan.cron != nil {

@@ -453,3 +453,38 @@ func TestFunctionVersion_AKeyHashThatIsNotLowerCaseHex64_OrWithoutAGeneration_Is
 		t.Errorf("a removed key: %v", err)
 	}
 }
+
+func TestHttpService_SetsTheMinAndMaxScaleOfTheVersion(t *testing.T) {
+	for min, want := range map[int]string{0: "0", 1: "1", 9: "9"} {
+		version := sampleVersion()
+		version.MinInstances = min
+		service, err := HttpService(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		annotations := at(t, service, "spec", "template", "metadata", "annotations").(map[string]any)
+		if annotations["autoscaling.knative.dev/min-scale"] != want || annotations["autoscaling.knative.dev/max-scale"] != "10" {
+			t.Errorf("min %d: annotations %v", min, annotations)
+		}
+	}
+}
+
+func TestHttpService_AMinNotBelowTheMax_OrBelowZero_IsRefused(t *testing.T) {
+	for name, version := range map[string]func(*FunctionVersion){
+		"min equals max":   func(v *FunctionVersion) { v.MinInstances, v.MaxInstances = 5, 5 },
+		"min above max":    func(v *FunctionVersion) { v.MinInstances, v.MaxInstances = 6, 5 },
+		"negative min":     func(v *FunctionVersion) { v.MinInstances = -1 },
+		"max 1 with min 1": func(v *FunctionVersion) { v.MinInstances, v.MaxInstances = 1, 1 },
+	} {
+		v := sampleVersion()
+		version(&v)
+		if _, err := HttpService(v); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	oneMax := sampleVersion()
+	oneMax.MinInstances, oneMax.MaxInstances = 0, 1
+	if _, err := HttpService(oneMax); err != nil {
+		t.Errorf("min 0, max 1: %v", err)
+	}
+}

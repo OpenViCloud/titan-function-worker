@@ -181,9 +181,12 @@ type FunctionVersion struct {
 	MemoryMiB      int
 	Cpu            string
 	TimeoutSeconds int
-	MaxInstances   int
-	Concurrency    int
-	Schedule       string // five fields, UTC; template 3 only
+	// MinInstances are kept running with no request, MaxInstances are the ceiling: the version's own configuration
+	// (titan-ops features/ovc-function/design.md#function-limits), min below max.
+	MinInstances int
+	MaxInstances int
+	Concurrency  int
+	Schedule     string // five fields, UTC; template 3 only
 	// KeyGeneration is the generation of the URL's key (0: the function never had one) and names the revision;
 	// KeySha256 is the SHA-256 of the key the adapter asks callers for, empty when the key was removed.
 	KeyGeneration int
@@ -281,6 +284,9 @@ func HttpService(v FunctionVersion) (Object, error) {
 	if v.MaxInstances <= 0 || v.Concurrency <= 0 {
 		return nil, errors.New("an HTTP function needs its instance ceiling and its requests per instance")
 	}
+	if v.MinInstances < 0 || v.MinInstances >= v.MaxInstances {
+		return nil, fmt.Errorf("the instances kept running, %d, are not from 0 to below the ceiling %d", v.MinInstances, v.MaxInstances)
+	}
 	namespace, function, revision, err := v.names()
 	if err != nil {
 		return nil, err
@@ -298,7 +304,7 @@ func HttpService(v FunctionVersion) (Object, error) {
 				"name":   revision,
 				"labels": versionLabels,
 				"annotations": map[string]any{
-					"autoscaling.knative.dev/min-scale": "0",
+					AnnotationMinScale:                  strconv.Itoa(v.MinInstances),
 					"autoscaling.knative.dev/max-scale": strconv.Itoa(v.MaxInstances),
 				},
 			},
