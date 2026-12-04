@@ -15,8 +15,8 @@ const (
 	reasonNotDeployed  = "The function version could not be deployed onto the cluster."
 	reasonNotReady     = "The function version's revision did not become ready."
 	reasonNotDeleted   = "The function is still on the cluster."
-	reasonNotSuspended = "The function could not be taken off the public gateway or its schedule stopped."
-	reasonNotResumed   = "The function could not be put back on the public gateway or its schedule resumed."
+	reasonNotSuspended = "The function could not be taken off the public gateway, its schedule stopped or its kept instances scaled to zero."
+	reasonNotResumed   = "The function could not be put back on the public gateway, its schedule resumed or its kept instances scaled up."
 	reasonRefused      = "The cluster's API server refused a request of the worker."
 	reasonBadCommand   = "The function command is not one this worker can run."
 )

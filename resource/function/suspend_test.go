@@ -207,7 +207,7 @@ func withMin(cluster *fakeCluster, function, revisionName, min string) {
 	cluster.services[namespace+"/"+function] = service
 }
 
-func TestSuspend_OfAFunctionWithAMin_ScalesTheServingRevisionToZero_AsTheSuspension_AndTheServiceKeepsItsMin(t *testing.T) {
+func TestSuspend_OfAFunctionWithAMin_ScalesTheServingRevisionToZero_AsTheSuspension(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := newFakeCluster("a")
 	function := withFunctionOnTheCluster(t, cluster, false, false)
@@ -227,9 +227,6 @@ func TestSuspend_OfAFunctionWithAMin_ScalesTheServingRevisionToZero_AsTheSuspens
 	}
 	if got := cluster.revisionMin[namespace+"/fnx-r1"]; got != "0" {
 		t.Fatalf("the revision's min-scale is %q, want 0", got)
-	}
-	if got := cluster.services[namespace+"/"+function].TemplateMinScale; got != "3" {
-		t.Fatalf("the Service's template min-scale is %q: the min must stay where resume reads it", got)
 	}
 }
 

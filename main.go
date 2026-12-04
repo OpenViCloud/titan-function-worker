@@ -32,7 +32,7 @@ const (
 	functionDeployTimeout = 15 * time.Minute
 	// Deleting a Knative Service is one call; Knative removes its revisions in the background.
 	functionDeleteTimeout = 2 * time.Minute
-	// A suspend or a resume is two reads and two applies.
+	// A suspend or a resume is two reads and up to three applies.
 	functionSuspensionTimeout = 2 * time.Minute
 	// How often a sync, a deploy or a delete reads the cluster while it waits.
 	pollEvery = 2 * time.Second

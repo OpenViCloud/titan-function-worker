@@ -18,9 +18,9 @@ type suspensionPayload struct {
 }
 
 // Suspension runs function.suspend, a suspended tenant's function taken off the public gateway with its schedule
-// stopped, and function.resume, which puts both back (titan-ops features/ovc-function/design.md#function-lifecycle).
-// It writes as its own field manager, so a deploy that applies the function's templates again keeps them; a run of
-// the CronJob already started goes on.
+// stopped and no instance kept running, and function.resume, which puts all three back (titan-ops
+// features/ovc-function/design.md#function-lifecycle). It writes as its own field manager, so a deploy that applies the
+// function's templates again keeps them; a run of the CronJob already started goes on.
 type Suspension struct {
 	cp        *controlplane.Client
 	cluster   Cluster
@@ -75,8 +75,9 @@ func (s *Suspension) Run(ctx context.Context, leased command.Leased, logger *slo
 			return fmt.Errorf("apply the Knative Service's visibility: %w", err)
 		}
 		// Instances kept running with no request (a min) are what a suspension must stop: the min stays on the
-		// template, and the serving revision's min-scale goes to zero or back to it. A template with no min keeps no
-		// instance, and a Service with no revision serving yet has nothing to scale.
+		// template, and the serving revision's min-scale goes to zero or back to it. A template with no min is read as
+		// keeping no instance, which is not true of the revision still serving after a deploy that lowered the min and
+		// has not become Ready; a Service with no revision serving yet has nothing to scale.
 		if service.TemplateMinScale != "" && service.TemplateMinScale != "0" && service.LatestReadyRevision != "" {
 			object := kube.RevisionSuspension(namespace, service.LatestReadyRevision, s.suspended, service.TemplateMinScale)
 			if err := s.cluster.ApplyAs(ctx, object, kube.FieldManagerSuspension); err != nil {

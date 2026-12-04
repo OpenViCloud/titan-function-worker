@@ -73,7 +73,7 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 	return c.ApplyAs(ctx, object, kube.FieldManager)
 }
 
-// ApplyAs as the suspension sets only what it owns: the Service's visibility, the CronJob's suspend.
+// ApplyAs as the suspension sets only what it owns: the Service's visibility, the CronJob's suspend, a Revision's min-scale.
 func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager string) error {
 	if err := c.applyErr[object["kind"].(string)]; err != nil {
 		return err

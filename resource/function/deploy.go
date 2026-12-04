@@ -129,7 +129,8 @@ type deployPlan struct {
 // every Ready node, the version's Secret with its environment, secret values and key hash, then template 2 unless the Service's
 // template already names the version's revision; once its revision is Ready and the Service's latest ready revision,
 // the version's CronJob (template 3) when it has a schedule, or no CronJob when it has none, then Done. A CronJob it
-// applies for a Service that is cluster-local (a suspended tenant's) is suspended as well. Deploying an older version
+// applies for a Service that is cluster-local (a suspended tenant's) is suspended as well, and so is the new
+// revision's min-scale when the version keeps instances running. Deploying an older version
 // serves that version again, under the function's current key generation
 // (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Deploy struct {
