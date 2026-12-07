@@ -57,7 +57,13 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 			if err != nil {
 				return err
 			}
-			drift, err = driftOf(row.Id, *row.Desired, service, cron)
+			var revision kube.RevisionState
+			if service.LatestReadyRevision != "" {
+				if revision, err = cluster.Revision(ctx, namespace, service.LatestReadyRevision); err != nil {
+					return err
+				}
+			}
+			drift, err = driftOf(row.Id, *row.Desired, service, revision, cron)
 			if err != nil {
 				return err
 			}
@@ -74,12 +80,17 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 	return nil
 }
 
-// driftOf names what of the function differs from desired: "visibility", "revision", "cronJob", or "" when nothing does.
+// driftOf names what of the function differs from desired: "visibility", "revision", "minScale", "cronJob", or "" when
+// nothing does.
 // The revision is the one Knative serves (latestReadyRevisionName, which stays on the old revision while a newer one is
 // not Ready): its name carries the version and the key generation, and a generation's Secret is immutable, so the name
 // says which key the URL holds (titan-ops features/ovc-function/design.md#function-url). A Service with no revision
 // Ready, or a row without the generation, is not compared.
-func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, cron kube.CronJobState) (string, error) {
+// The serving revision's min-scale is what a suspension and a resume leave on it: none while the tenant is suspended, the
+// template's while it is not. A suspension that gave up half way, a resume that did, or a revision edited by hand
+// differ; a revision whose min merely differs from a template that names a lower one does not (a deploy that lowered the
+// min and never became Ready), since that is no suspension's doing.
+func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, revision kube.RevisionState, cron kube.CronJobState) (string, error) {
 	if service.ClusterLocal != desired.Suspended {
 		return "visibility", nil
 	}
@@ -90,6 +101,14 @@ func driftOf(functionId string, desired DesiredFunction, service kube.ServiceSta
 		}
 		if service.LatestReadyRevision != want {
 			return "revision", nil
+		}
+	}
+	if revision.Exists {
+		if desired.Suspended && kube.KeepsInstances(revision.MinScale) {
+			return "minScale", nil
+		}
+		if !desired.Suspended && kube.KeepsInstances(service.TemplateMinScale) && !kube.KeepsInstances(revision.MinScale) {
+			return "minScale", nil
 		}
 	}
 	if desired.Schedule == "" {

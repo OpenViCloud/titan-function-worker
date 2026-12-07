@@ -238,3 +238,19 @@ func TestKnativeServicePath_IsThePathApplyWrites(t *testing.T) {
 		t.Fatalf("%q %v, want %q", path, err, KnativeServicePath("t-1", "fn1"))
 	}
 }
+
+func TestRevision_ReadsTheMinScaleItKeeps_AndNoneWhenItNamesNone(t *testing.T) {
+	kept, _ := apiServer(t, http.StatusOK, `{"metadata":{"annotations":{"autoscaling.knative.dev/min-scale":"3"}},"status":{}}`)
+	if state, err := kept.Revision(context.Background(), "t-1", "fn1-v1"); err != nil || state.MinScale != "3" || !KeepsInstances(state.MinScale) {
+		t.Fatalf("%+v %v", state, err)
+	}
+	none, _ := apiServer(t, http.StatusOK, `{"metadata":{"annotations":{}},"status":{}}`)
+	if state, err := none.Revision(context.Background(), "t-1", "fn1-v1"); err != nil || state.MinScale != "" || KeepsInstances(state.MinScale) {
+		t.Fatalf("%+v %v", state, err)
+	}
+	for minScale, want := range map[string]bool{"": false, "0": false, "1": true, "10": true} {
+		if KeepsInstances(minScale) != want {
+			t.Errorf("KeepsInstances(%q) = %v", minScale, !want)
+		}
+	}
+}

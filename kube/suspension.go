@@ -33,6 +33,12 @@ func ServiceSuspension(namespace, function string, suspended bool) Object {
 // revision to be made with it, and on a Revision, where a change is followed without a new revision.
 const AnnotationMinScale = "autoscaling.knative.dev/min-scale"
 
+// KeepsInstances is whether a min-scale annotation keeps an instance running with no request: a number above zero.
+// Empty reads as none.
+func KeepsInstances(minScale string) bool {
+	return minScale != "" && minScale != "0"
+}
+
 // RevisionSuspension is the part of a function's serving Revision a suspension owns: its min-scale, zero while the
 // tenant is suspended so that no instance is kept, and the template's own min-scale otherwise (zero when the template
 // names none). The autoscaler follows a change of it on a running Revision, so no new revision is made (titan-ops
