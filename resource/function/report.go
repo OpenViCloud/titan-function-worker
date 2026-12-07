@@ -45,7 +45,7 @@ func endRequest(ctx context.Context, cp *controlplane.Client, functionId, reques
 
 // ObservationBody is the body of PATCH /internal/functions/{functionId}/observation: whether the function is in its
 // tenant's namespace as Titan made it: its Knative Service, and, when the control plane sent what it should be, its
-// CronJob and its visibility.
+// CronJob, its visibility, the revision the Service serves and that revision's min-scale.
 type ObservationBody struct {
 	Exists bool `json:"exists"`
 }
