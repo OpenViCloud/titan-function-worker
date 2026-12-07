@@ -88,10 +88,9 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 // says which key the URL holds (titan-ops features/ovc-function/design.md#function-url). A Service with no revision
 // Ready, or a row without the generation, is not compared.
 // The serving revision's min-scale is what a suspension and a resume leave on it: keeps no instance while the tenant is
-// suspended, keeps instances when the template does while it is not. A suspension that gave up half way, a resume that
-// did, a revision edited by hand to keep instances while the tenant is suspended, or to keep none while the template
-// keeps some while it is not, is drift; only keeping or not keeping is compared, not the number, so a revision that keeps
-// instances while the tenant is not suspended and the template keeps none or fewer is not.
+// suspended, keeps instances when the template does while it is not. A suspension that gave up half way, or a resume that
+// did, is drift; only keeping or not keeping is compared, not the number, so a revision that keeps instances while the
+// tenant is not suspended and the template keeps none or fewer is not.
 func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, revision kube.RevisionState, cron kube.CronJobState) (string, error) {
 	if service.ClusterLocal != desired.Suspended {
 		return "visibility", nil

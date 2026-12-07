@@ -1117,9 +1117,8 @@ func TestDeploy_TheKeyHash_IsNotInTheLog(t *testing.T) {
 
 // A row with its desired state: the Revision the Service serves keeps no instance while the tenant is suspended, and keeps
 // some when the template does while it is not (what a suspension or a resume leaves on it). A suspend or resume that gave
-// up half way, or a Revision edited by hand to keep instances while the tenant is suspended, or to keep none while the
-// template keeps some and it is not, is a function not found. Only keeping or not keeping is compared: a Revision that
-// keeps instances while the tenant is not suspended and the template keeps none or fewer is not.
+// up half way is a function not found. Only keeping or not keeping is compared: a Revision that keeps instances while the
+// tenant is not suspended and the template keeps none or fewer is not.
 func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheServingRevisionKeepsOrLacksInstancesAgainstTheTenantsState(t *testing.T) {
 	function, _ := names(t, versionId)
 	served := revisionNamed(t, versionId, 0)
