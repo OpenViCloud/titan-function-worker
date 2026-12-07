@@ -30,9 +30,10 @@ type DesiredFunction struct {
 
 // Reconcile reports, for each function the control plane knows in the cluster, whether it is in its tenant's namespace
 // as Titan made it, and only when that differs from what the control plane recorded: its Knative Service, and, when the
-// row has its desired state, its CronJob, its Service's visibility and the revision the Service serves. A CronJob
-// deleted or edited by hand, a visibility changed by hand, or a revision of another version or key generation that
-// became Ready after its deploy gave up, is a function not found. It never acts on the cluster and never ends a request.
+// row has its desired state, its CronJob, its Service's visibility, the revision the Service serves and that revision's
+// min-scale. A CronJob deleted or edited by hand, a visibility changed by hand, a revision of another version or key
+// generation that became Ready after its deploy gave up, or a serving revision whose min-scale a suspend or resume left
+// behind, is a function not found. It never acts on the cluster and never ends a request.
 func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableFunction
 	if err := cp.GetJSON(ctx, "/internal/reconcile/functions?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
@@ -57,7 +58,13 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 			if err != nil {
 				return err
 			}
-			drift, err = driftOf(row.Id, *row.Desired, service, cron)
+			var revision kube.RevisionState
+			if service.LatestReadyRevision != "" {
+				if revision, err = cluster.Revision(ctx, namespace, service.LatestReadyRevision); err != nil {
+					return err
+				}
+			}
+			drift, err = driftOf(row.Id, *row.Desired, service, revision, cron)
 			if err != nil {
 				return err
 			}
@@ -74,12 +81,17 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 	return nil
 }
 
-// driftOf names what of the function differs from desired: "visibility", "revision", "cronJob", or "" when nothing does.
+// driftOf names what of the function differs from desired: "visibility", "revision", "minScale", "cronJob", or "" when
+// nothing does.
 // The revision is the one Knative serves (latestReadyRevisionName, which stays on the old revision while a newer one is
 // not Ready): its name carries the version and the key generation, and a generation's Secret is immutable, so the name
 // says which key the URL holds (titan-ops features/ovc-function/design.md#function-url). A Service with no revision
 // Ready, or a row without the generation, is not compared.
-func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, cron kube.CronJobState) (string, error) {
+// The serving revision's min-scale is what a suspension and a resume leave on it: keeps no instance while the tenant is
+// suspended, keeps instances when the template does while it is not. A suspension that gave up half way, or a resume that
+// did, is drift; only keeping or not keeping is compared, not the number, so a revision that keeps instances while the
+// tenant is not suspended and the template keeps none or fewer is not.
+func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, revision kube.RevisionState, cron kube.CronJobState) (string, error) {
 	if service.ClusterLocal != desired.Suspended {
 		return "visibility", nil
 	}
@@ -90,6 +102,14 @@ func driftOf(functionId string, desired DesiredFunction, service kube.ServiceSta
 		}
 		if service.LatestReadyRevision != want {
 			return "revision", nil
+		}
+	}
+	if revision.Exists {
+		if desired.Suspended && kube.KeepsInstances(revision.MinScale) {
+			return "minScale", nil
+		}
+		if !desired.Suspended && kube.KeepsInstances(service.TemplateMinScale) && !kube.KeepsInstances(revision.MinScale) {
+			return "minScale", nil
 		}
 	}
 	if desired.Schedule == "" {

@@ -371,3 +371,35 @@ func TestDeploy_AMinNotBelowTheMax_OrBelowZero_FailsForGood_AndTouchesNothing(t 
 		}
 	}
 }
+
+// A deploy that lowered the min to 0 and whose new revision never became Ready leaves the template with no min while the
+// revision that serves still keeps instances: a suspension reads the serving Revision as well as the template.
+func TestSuspend_OfAFunctionWhoseTemplateKeepsNoInstance_ButWhoseServingRevisionDoes_ScalesTheRevisionToZero(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	function := withFunctionOnTheCluster(t, cluster, false, false)
+	withMin(cluster, function, "fnx-r1", "0")
+	cluster.revisions[namespace+"/fnx-r1"] = kube.RevisionState{Exists: true, Ready: "True", MinScale: "3"}
+
+	if err := NewSuspend(cp.Client(), cluster, clusterId).Run(bounded(t), leased("function.suspend", suspensionPayloadOf(), 1), testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := cluster.revisionMin[namespace+"/fnx-r1"]; got != "0" {
+		t.Fatalf("the revision's min-scale is %q, want 0", got)
+	}
+}
+
+func TestSuspend_OfAServingRevisionThatCannotBeRead_IsAnError_AndEndsNothing(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	function := withFunctionOnTheCluster(t, cluster, false, false)
+	withMin(cluster, function, "fnx-r1", "0")
+	cluster.revisionErr = errors.New("a read of the Revision")
+
+	err := NewSuspend(cp.Client(), cluster, clusterId).Run(bounded(t), leased("function.suspend", suspensionPayloadOf(), 1), testsupport.DiscardLogger())
+
+	if err == nil || len(cp.RequestsTo("PATCH "+requestPath)) != 0 {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
+}

@@ -75,13 +75,24 @@ func (s *Suspension) Run(ctx context.Context, leased command.Leased, logger *slo
 			return fmt.Errorf("apply the Knative Service's visibility: %w", err)
 		}
 		// Instances kept running with no request (a min) are what a suspension must stop: the min stays on the
-		// template, and the serving revision's min-scale goes to zero or back to it. A template with no min is read as
-		// keeping no instance, which is not true of the revision still serving after a deploy that lowered the min and
-		// has not become Ready; a Service with no revision serving yet has nothing to scale.
-		if service.TemplateMinScale != "" && service.TemplateMinScale != "0" && service.LatestReadyRevision != "" {
-			object := kube.RevisionSuspension(namespace, service.LatestReadyRevision, s.suspended, service.TemplateMinScale)
-			if err := s.cluster.ApplyAs(ctx, object, kube.FieldManagerSuspension); err != nil {
-				return fmt.Errorf("apply the serving revision's min-scale: %w", err)
+		// template, and the serving revision's min-scale goes to zero or back to it. The template is not always what
+		// the serving revision keeps: a deploy that lowered the min and whose new revision never became Ready leaves a
+		// template with the lower min on a revision still keeping the old one, so a suspension reads the revision too.
+		// A Service with no revision serving yet has nothing to scale.
+		if service.LatestReadyRevision != "" {
+			keeps := kube.KeepsInstances(service.TemplateMinScale)
+			if s.suspended && !keeps {
+				revision, err := s.cluster.Revision(ctx, namespace, service.LatestReadyRevision)
+				if err != nil {
+					return fmt.Errorf("read the serving revision %s: %w", service.LatestReadyRevision, err)
+				}
+				keeps = kube.KeepsInstances(revision.MinScale)
+			}
+			if keeps {
+				object := kube.RevisionSuspension(namespace, service.LatestReadyRevision, s.suspended, service.TemplateMinScale)
+				if err := s.cluster.ApplyAs(ctx, object, kube.FieldManagerSuspension); err != nil {
+					return fmt.Errorf("apply the serving revision's min-scale: %w", err)
+				}
 			}
 		}
 	}

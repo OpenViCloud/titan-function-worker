@@ -61,18 +61,23 @@ func (c *Client) KnativeService(ctx context.Context, namespace, name string) (Se
 	}, nil
 }
 
-// RevisionState is what the worker reads of a Knative Revision: whether it exists, and its Ready condition ("True",
-// "False", "Unknown", or "" before Knative sets it) with Knative's reason and message.
+// RevisionState is what the worker reads of a Knative Revision: whether it exists, its Ready condition ("True",
+// "False", "Unknown", or "" before Knative sets it) with Knative's reason and message, and the instances it keeps running
+// with no request (MinScale, empty when it names none).
 type RevisionState struct {
-	Exists  bool
-	Ready   string
-	Reason  string
-	Message string
+	Exists   bool
+	Ready    string
+	Reason   string
+	Message  string
+	MinScale string
 }
 
 // Revision reads one Knative Revision; one that is not there is a RevisionState that does not exist, not an error.
 func (c *Client) Revision(ctx context.Context, namespace, name string) (RevisionState, error) {
 	var revision struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
 		Status struct {
 			Conditions []struct {
 				Type    string `json:"type"`
@@ -89,7 +94,7 @@ func (c *Client) Revision(ctx context.Context, namespace, name string) (Revision
 	if err != nil {
 		return RevisionState{}, err
 	}
-	state := RevisionState{Exists: true}
+	state := RevisionState{Exists: true, MinScale: revision.Metadata.Annotations[AnnotationMinScale]}
 	for _, condition := range revision.Status.Conditions {
 		if condition.Type == "Ready" {
 			state.Ready, state.Reason, state.Message = condition.Status, condition.Reason, condition.Message

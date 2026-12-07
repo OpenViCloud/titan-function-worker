@@ -38,6 +38,7 @@ type fakeCluster struct {
 	services        map[string]kube.ServiceState // by "namespace/name"
 	crons           map[string]kube.CronJobState // by "namespace/function"
 	cronErr         error
+	revisionErr     error    // the read of a Revision fails
 	managers        []string // the field manager of each apply, in order
 	revisions       map[string]kube.RevisionState
 	revisionOnApply kube.RevisionState
@@ -204,6 +205,9 @@ func (c *fakeCluster) KnativeService(ctx context.Context, namespace, name string
 }
 
 func (c *fakeCluster) Revision(ctx context.Context, namespace, name string) (kube.RevisionState, error) {
+	if c.revisionErr != nil {
+		return kube.RevisionState{}, c.revisionErr
+	}
 	return c.revisions[namespace+"/"+name], nil
 }
 
@@ -628,6 +632,25 @@ func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *t
 
 	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
 		t.Fatal("a read error says nothing about the function: no error")
+	}
+	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
+		t.Fatalf("sent %v", sent)
+	}
+}
+
+func TestReconcile_AServingRevisionThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *testing.T) {
+	function, _ := names(t, versionId)
+	cp := testsupport.NewControlPlane(t)
+	// Recorded as not found: a read error that was swallowed would read as an unread Revision, the function as present, and
+	// send {"exists":true}.
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK,
+		`[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"NotFound","desired":{"versionId":"`+versionId+`","schedule":"","suspended":false}}]`)
+	cluster := newFakeCluster("a")
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, LatestReadyRevision: revisionNamed(t, versionId, 0), TemplateMinScale: "3"}
+	cluster.revisionErr = errors.New("503")
+
+	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
+		t.Fatal("a read error says nothing about the revision: no error")
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
 		t.Fatalf("sent %v", sent)
@@ -1088,6 +1111,64 @@ func TestDeploy_TheKeyHash_IsNotInTheLog(t *testing.T) {
 	for _, record := range logs.All() {
 		if line, _ := json.Marshal(record); strings.Contains(string(line), keySha) {
 			t.Fatalf("log line %s", line)
+		}
+	}
+}
+
+// A row with its desired state: the Revision the Service serves keeps no instance while the tenant is suspended, and keeps
+// some when the template does while it is not (what a suspension or a resume leaves on it). A suspend or resume that gave
+// up half way is a function not found. Only keeping or not keeping is compared: a Revision that keeps instances while the
+// tenant is not suspended and the template keeps none or fewer is not.
+func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheServingRevisionKeepsOrLacksInstancesAgainstTheTenantsState(t *testing.T) {
+	function, _ := names(t, versionId)
+	served := revisionNamed(t, versionId, 0)
+	for name, test := range map[string]struct {
+		suspended   bool
+		templateMin string
+		revisionMin string
+		noRevision  bool // the Revision is not on the cluster
+		sent        string
+	}{
+		"suspended, as made":                       {true, "3", "0", false, ""},
+		"suspended, the revision keeps instances":  {true, "3", "3", false, `{"exists":false}`},
+		"suspended, the template no longer keeps":  {true, "0", "3", false, `{"exists":false}`},
+		"suspended, no annotation on the revision": {true, "3", "", false, ""},
+		"running, as made":                         {false, "3", "3", false, ""},
+		"running, a resume that stopped half way":  {false, "3", "0", false, `{"exists":false}`},
+		"running, no min on the template":          {false, "0", "0", false, ""},
+		"running, a deploy lowered the min":        {false, "2", "3", false, ""},
+		"running, a deploy dropped the min":        {false, "0", "3", false, ""},
+		"suspended, the revision is gone":          {true, "3", "3", true, ""},
+		"running, the revision is gone":            {false, "3", "", true, ""},
+	} {
+		cp := testsupport.NewControlPlane(t)
+		cp.Respond(http.MethodGet, reconcilePath, http.StatusOK,
+			`[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"Exists","desired":{"versionId":"`+versionId+`","schedule":"","suspended":`+strconv.FormatBool(test.suspended)+`}}]`)
+		cluster := newFakeCluster("a")
+		cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, ClusterLocal: test.suspended,
+			LatestReadyRevision: served, TemplateMinScale: test.templateMin}
+		if !test.noRevision {
+			cluster.revisions[namespace+"/"+served] = kube.RevisionState{Exists: true, Ready: "True", MinScale: test.revisionMin}
+		}
+		logger, logs := testsupport.NewLogCapture(t)
+
+		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+			t.Fatal(err)
+		}
+
+		sent := cp.RequestsTo("PATCH /internal/functions/")
+		if test.sent == "" {
+			if len(sent) != 0 {
+				t.Errorf("%s: sent %v", name, sent)
+			}
+			continue
+		}
+		if len(sent) != 1 || sent[0].Body != test.sent {
+			t.Errorf("%s: sent %v, want %s", name, sent, test.sent)
+			continue
+		}
+		if records := logs.Records("reconcile report sent"); len(records) != 1 || records[0]["drift"] != "minScale" {
+			t.Errorf("%s: log %v", name, records)
 		}
 	}
 }
