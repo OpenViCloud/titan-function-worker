@@ -638,6 +638,23 @@ func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *t
 	}
 }
 
+func TestReconcile_AServingRevisionThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *testing.T) {
+	function, _ := names(t, versionId)
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK,
+		`[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"Exists","desired":{"versionId":"`+versionId+`","schedule":"","suspended":false}}]`)
+	cluster := newFakeCluster("a")
+	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, LatestReadyRevision: revisionNamed(t, versionId, 0), TemplateMinScale: "3"}
+	cluster.revisionErr = errors.New("503")
+
+	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
+		t.Fatal("a read error says nothing about the revision: no error")
+	}
+	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
+		t.Fatalf("sent %v", sent)
+	}
+}
+
 // cronJobDelete is the delete of the function's CronJob with its Jobs and their pods, in the background.
 func cronJobDelete(function string) string {
 	return "delete " + kube.CronJobPath(namespace, function) + "?propagationPolicy=Background"
@@ -1096,11 +1113,11 @@ func TestDeploy_TheKeyHash_IsNotInTheLog(t *testing.T) {
 	}
 }
 
-// A row with its desired state: the Revision the Service serves holds no instance while the tenant is suspended, and holds
-// the template's while it is not (the min-scale a suspension or a resume leaves on it). A suspend or resume that gave up
-// half way, or a Revision edited by hand, is a function not found. A serving Revision whose min differs from the
-// template's for another reason (a deploy that lowered the min and never became Ready) is not.
-func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheServingRevisionKeepsInstancesItShouldNot(t *testing.T) {
+// A row with its desired state: the Revision the Service serves keeps no instance while the tenant is suspended, and keeps
+// some when the template does while it is not (what a suspension or a resume leaves on it). A suspend or resume that gave
+// up half way, or a Revision edited by hand to keep instances or to keep none, is a function not found. Only keeping or
+// not keeping is compared: a running Revision that keeps instances while the template keeps none or fewer is not.
+func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheServingRevisionKeepsOrLacksInstancesAgainstTheTenantsState(t *testing.T) {
 	function, _ := names(t, versionId)
 	served := revisionNamed(t, versionId, 0)
 	for name, test := range map[string]struct {

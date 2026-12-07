@@ -33,8 +33,8 @@ func ServiceSuspension(namespace, function string, suspended bool) Object {
 // revision to be made with it, and on a Revision, where a change is followed without a new revision.
 const AnnotationMinScale = "autoscaling.knative.dev/min-scale"
 
-// KeepsInstances is whether a min-scale annotation keeps an instance running with no request: a number above zero.
-// Empty reads as none.
+// KeepsInstances is whether a min-scale annotation keeps an instance running with no request: any value other than empty
+// or "0" (the deploy validates the number).
 func KeepsInstances(minScale string) bool {
 	return minScale != "" && minScale != "0"
 }

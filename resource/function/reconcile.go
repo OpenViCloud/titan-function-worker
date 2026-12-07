@@ -30,9 +30,10 @@ type DesiredFunction struct {
 
 // Reconcile reports, for each function the control plane knows in the cluster, whether it is in its tenant's namespace
 // as Titan made it, and only when that differs from what the control plane recorded: its Knative Service, and, when the
-// row has its desired state, its CronJob, its Service's visibility and the revision the Service serves. A CronJob
-// deleted or edited by hand, a visibility changed by hand, or a revision of another version or key generation that
-// became Ready after its deploy gave up, is a function not found. It never acts on the cluster and never ends a request.
+// row has its desired state, its CronJob, its Service's visibility, the revision the Service serves and that revision's
+// min-scale. A CronJob deleted or edited by hand, a visibility changed by hand, a revision of another version or key
+// generation that became Ready after its deploy gave up, or a serving revision whose min-scale a suspend or resume left
+// behind, is a function not found. It never acts on the cluster and never ends a request.
 func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableFunction
 	if err := cp.GetJSON(ctx, "/internal/reconcile/functions?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
@@ -86,10 +87,10 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 // not Ready): its name carries the version and the key generation, and a generation's Secret is immutable, so the name
 // says which key the URL holds (titan-ops features/ovc-function/design.md#function-url). A Service with no revision
 // Ready, or a row without the generation, is not compared.
-// The serving revision's min-scale is what a suspension and a resume leave on it: none while the tenant is suspended, the
-// template's while it is not. A suspension that gave up half way, a resume that did, or a revision edited by hand
-// differ; a revision whose min merely differs from a template that names a lower one does not (a deploy that lowered the
-// min and never became Ready), since that is no suspension's doing.
+// The serving revision's min-scale is what a suspension and a resume leave on it: keeps no instance while the tenant is
+// suspended, keeps instances when the template does while it is not. A suspension that gave up half way, a resume that
+// did, or a revision edited by hand to keep or to lose its instances is drift; only keeping or not keeping is compared,
+// not the number, so a running revision that keeps instances while the template keeps none or fewer is not.
 func driftOf(functionId string, desired DesiredFunction, service kube.ServiceState, revision kube.RevisionState, cron kube.CronJobState) (string, error) {
 	if service.ClusterLocal != desired.Suspended {
 		return "visibility", nil
