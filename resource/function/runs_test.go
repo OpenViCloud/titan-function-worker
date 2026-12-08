@@ -70,7 +70,7 @@ func TestLogRuns_WritesOneLinePerRunStoppedAtItsTimeout_ThenMarksItsJob_AndNever
 
 	want := []victorialogs.Line{{
 		Time: stoppedAt, TenantId: tenantId, FunctionId: functionId, VersionId: versionId, Stream: victorialogs.StreamTitan,
-		Message: "Run fnx-cron-29384 stopped: it ran longer than the function's timeout of 30 s.",
+		Message: "Run fnx-cron-29384 stopped: it ran longer than its timeout of 30 s.",
 	}}
 	if !reflect.DeepEqual(store.lines, want) {
 		t.Fatalf("lines %+v", store.lines)

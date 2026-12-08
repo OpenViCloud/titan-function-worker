@@ -57,6 +57,9 @@ type deployPayload struct {
 	MemoryMiB      int    `json:"memoryMiB"`
 	Cpu            string `json:"cpu"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
+	// CronTimeoutSeconds: absent from a control plane that sends none, which is zero, the version's TimeoutSeconds
+	// (titan-ops architecture/provider-and-worker.md#contract-changes).
+	CronTimeoutSeconds int `json:"cronTimeoutSeconds"`
 	// MinInstances: absent from a control plane that sends none, which is zero (titan-ops
 	// architecture/provider-and-worker.md#contract-changes).
 	MinInstances int `json:"minInstances"`
@@ -178,7 +181,7 @@ func (d *Deploy) plan(leased command.Leased) (deployPlan, error) {
 	version := kube.FunctionVersion{
 		TenantId: payload.TenantId, FunctionId: payload.FunctionId, VersionId: payload.VersionId,
 		Image: payload.Image, Handler: payload.Handler, MemoryMiB: payload.MemoryMiB, Cpu: payload.Cpu,
-		TimeoutSeconds: payload.TimeoutSeconds, MinInstances: payload.MinInstances, MaxInstances: payload.MaxInstances,
+		TimeoutSeconds: payload.TimeoutSeconds, CronTimeoutSeconds: payload.CronTimeoutSeconds, MinInstances: payload.MinInstances, MaxInstances: payload.MaxInstances,
 		Concurrency: payload.Concurrency,
 		Schedule:    payload.Schedule,
 	}

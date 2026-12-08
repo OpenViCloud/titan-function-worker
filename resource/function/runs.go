@@ -36,7 +36,7 @@ func LogRuns(ctx context.Context, cluster RunCluster, store LogStore, logger *sl
 		line := victorialogs.Line{
 			Time: job.DeadlineExceededAt, TenantId: job.TenantId, FunctionId: job.FunctionId, VersionId: job.VersionId,
 			Stream:  victorialogs.StreamTitan,
-			Message: fmt.Sprintf("Run %s stopped: it ran longer than the function's timeout of %d s.", job.Name, job.DeadlineSeconds),
+			Message: fmt.Sprintf("Run %s stopped: it ran longer than its timeout of %d s.", job.Name, job.DeadlineSeconds),
 		}
 		if err := store.Write(ctx, []victorialogs.Line{line}); err != nil {
 			return fmt.Errorf("write the stop of run %s: %w", job.Name, err)
