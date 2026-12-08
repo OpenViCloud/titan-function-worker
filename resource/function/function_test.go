@@ -824,14 +824,16 @@ func TestDeploy_AVersionWithACronTimeout_AppliesItsCronJobWithIt_AndWithoutOneKe
 	}
 }
 
-func TestDeploy_AVersionWithANegativeCronTimeout_IsABadCommand(t *testing.T) {
-	cp := testsupport.NewControlPlane(t)
-	cluster := newFakeCluster("a")
-	payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
-	payload["cronTimeoutSeconds"] = -1
-	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
-	if err == nil || command.IsRetryable(err) || len(cluster.applied) != 0 {
-		t.Fatalf("err %v, applied %d", err, len(cluster.applied))
+func TestDeploy_AVersionWithANegativeCronTimeout_IsABadCommand_WithOrWithoutASchedule(t *testing.T) {
+	for _, schedule := range []string{"*/5 * * * *", ""} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		payload := withConfig(deployPayloadOf(versionId), nil, nil, schedule)
+		payload["cronTimeoutSeconds"] = -1
+		err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
+		if err == nil || command.IsRetryable(err) || len(cluster.applied) != 0 {
+			t.Fatalf("schedule %q: err %v, applied %d", schedule, err, len(cluster.applied))
+		}
 	}
 }
 
