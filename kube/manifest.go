@@ -181,6 +181,9 @@ type FunctionVersion struct {
 	MemoryMiB      int
 	Cpu            string
 	TimeoutSeconds int
+	// CronTimeoutSeconds stops each run of the CronJob; zero (a control plane that sends none) is TimeoutSeconds
+	// (titan-ops features/ovc-function/design.md#function-limits).
+	CronTimeoutSeconds int
 	// MinInstances are kept running with no request, MaxInstances are the ceiling: the version's own configuration
 	// (titan-ops features/ovc-function/design.md#function-limits), min below max.
 	MinInstances int
@@ -204,12 +207,23 @@ func isKeyHash(value string) bool {
 	return strings.Trim(value, "0123456789abcdef") == ""
 }
 
+// cronTimeout is what stops a cron run: the version's own, else the HTTP timeout.
+func (v FunctionVersion) cronTimeout() int {
+	if v.CronTimeoutSeconds > 0 {
+		return v.CronTimeoutSeconds
+	}
+	return v.TimeoutSeconds
+}
+
 func (v FunctionVersion) check() error {
 	if !IsPinned(v.Image) {
 		return fmt.Errorf("function image %q is not pinned by digest", v.Image)
 	}
 	if v.MemoryMiB <= 0 || v.TimeoutSeconds <= 0 || v.Cpu == "" {
 		return errors.New("a function version needs its memory, CPU and timeout")
+	}
+	if v.CronTimeoutSeconds < 0 {
+		return fmt.Errorf("cron timeout %d is below zero", v.CronTimeoutSeconds)
 	}
 	return v.checkKey()
 }
@@ -231,11 +245,15 @@ func (v FunctionVersion) container(trigger, revision string) map[string]any {
 	if v.Handler != "" {
 		env = append(env, envVar("TITAN_HANDLER", v.Handler))
 	}
+	timeout := v.TimeoutSeconds
+	if trigger == "cron" {
+		timeout = v.cronTimeout()
+	}
 	env = append(env,
 		envVar("TITAN_TRIGGER", trigger),
 		envVar("TITAN_VERSION_ID", v.VersionId),
 		envVar("TITAN_FUNCTION_ID", v.FunctionId),
-		envVar("TITAN_TIMEOUT_SECONDS", strconv.Itoa(v.TimeoutSeconds)),
+		envVar("TITAN_TIMEOUT_SECONDS", strconv.Itoa(timeout)),
 	)
 	if trigger == "cron" {
 		// The CronJob controller names each run's Job "<cronjob>-<minutes since the epoch of its scheduled time>"; the
@@ -359,7 +377,7 @@ func CronJob(v FunctionVersion) (Object, error) {
 			"failedJobsHistoryLimit":     5,
 			"jobTemplate": map[string]any{"metadata": map[string]any{"labels": jobLabels}, "spec": map[string]any{
 				"backoffLimit":            0,
-				"activeDeadlineSeconds":   v.TimeoutSeconds,
+				"activeDeadlineSeconds":   v.cronTimeout(),
 				"ttlSecondsAfterFinished": 300,
 				"template": map[string]any{
 					"metadata": map[string]any{"labels": versionLabels},

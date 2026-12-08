@@ -799,6 +799,42 @@ func TestDeploy_AVersionWithASchedule_AppliesItsCronJob_OnceTheRevisionIsReady(t
 	}
 }
 
+// A control plane that sends a cron timeout: the CronJob's runs stop at it; one that sends none (the expand step of
+// titan-ops architecture/provider-and-worker.md#contract-changes) leaves the CronJob on the version's timeout.
+func TestDeploy_AVersionWithACronTimeout_AppliesItsCronJobWithIt_AndWithoutOneKeepsTheVersionsTimeout(t *testing.T) {
+	for name, given := range map[string]struct {
+		cronTimeout any
+		deadline    int
+	}{"sent": {120, 120}, "not sent": {nil, 30}, "zero": {0, 30}} {
+		cp := testsupport.NewControlPlane(t)
+		cluster := newFakeCluster("a")
+		cluster.nodes[0].Images[image] = true
+		payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
+		if given.cronTimeout != nil {
+			payload["cronTimeoutSeconds"] = given.cronTimeout
+		}
+		if err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		cron := cluster.appliedOf("CronJob")[0]
+		job := cron["spec"].(map[string]any)["jobTemplate"].(map[string]any)["spec"].(map[string]any)
+		if job["activeDeadlineSeconds"] != given.deadline {
+			t.Errorf("%s: the runs stop at %v, want %d", name, job["activeDeadlineSeconds"], given.deadline)
+		}
+	}
+}
+
+func TestDeploy_AVersionWithANegativeCronTimeout_IsABadCommand(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	payload := withConfig(deployPayloadOf(versionId), nil, nil, "*/5 * * * *")
+	payload["cronTimeoutSeconds"] = -1
+	err := deploy(cp, cluster).Run(bounded(t), leased("function.deploy", payload, 1), testsupport.DiscardLogger())
+	if err == nil || command.IsRetryable(err) || len(cluster.applied) != 0 {
+		t.Fatalf("err %v, applied %d", err, len(cluster.applied))
+	}
+}
+
 // The Service already serves the version (a deploy again of the running version, after a CronJob was deleted by hand,
 // or a lease again after the Service was applied): the deploy applies no Service, and goes on to the CronJob.
 func TestDeploy_AVersionTheServiceAlreadyServes_AppliesNoService_AndAppliesItsCronJob(t *testing.T) {

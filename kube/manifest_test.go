@@ -169,6 +169,40 @@ func TestHttpService_IsTemplate2(t *testing.T) {
 	}
 }
 
+// A version with its own cron timeout: the CronJob's runs stop at it and the adapter in cron mode reads it, while the
+// URL keeps the version's HTTP timeout (titan-ops features/ovc-function/design.md#function-limits).
+func TestCronJob_WithItsOwnTimeout_StopsItsRunsAtIt_AndLeavesTheServiceOnTheHttpTimeout(t *testing.T) {
+	version := sampleVersion()
+	version.CronTimeoutSeconds = 120
+	cron, err := CronJob(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := at(t, cron, "spec", "jobTemplate", "spec", "template", "spec", "containers", 0)
+	if at(t, cron, "spec", "jobTemplate", "spec", "activeDeadlineSeconds") != 120 || envOf(t, container)["TITAN_TIMEOUT_SECONDS"] != "120" {
+		t.Fatalf("a run stops at its own timeout: %v", cron)
+	}
+	service, err := HttpService(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpContainer := at(t, service, "spec", "template", "spec", "containers", 0)
+	if at(t, service, "spec", "template", "spec", "timeoutSeconds") != 30 || envOf(t, httpContainer)["TITAN_TIMEOUT_SECONDS"] != "30" {
+		t.Fatalf("the URL keeps the HTTP timeout: %v", service)
+	}
+}
+
+func TestFunctionVersion_WithANegativeCronTimeout_IsRefused(t *testing.T) {
+	version := sampleVersion()
+	version.CronTimeoutSeconds = -1
+	if _, err := CronJob(version); err == nil {
+		t.Fatal("a cron timeout below zero is not a timeout")
+	}
+	if _, err := HttpService(version); err == nil {
+		t.Fatal("a version is checked the same for both templates")
+	}
+}
+
 func TestHttpService_OfAGoFunction_SetsNoHandler(t *testing.T) {
 	version := sampleVersion()
 	version.Handler = ""
