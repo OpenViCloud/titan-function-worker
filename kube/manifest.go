@@ -181,8 +181,7 @@ type FunctionVersion struct {
 	MemoryMiB      int
 	Cpu            string
 	TimeoutSeconds int
-	// CronTimeoutSeconds stops each run of the CronJob; zero (a control plane that sends none) is TimeoutSeconds
-	// (titan-ops features/ovc-function/design.md#function-limits).
+	// CronTimeoutSeconds stops each run of the CronJob; zero (a control plane that sends none) is TimeoutSeconds.
 	CronTimeoutSeconds int
 	// MinInstances are kept running with no request, MaxInstances are the ceiling: the version's own configuration
 	// (titan-ops features/ovc-function/design.md#function-limits), min below max.
