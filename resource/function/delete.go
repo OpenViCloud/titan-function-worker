@@ -10,28 +10,33 @@ import (
 	"github.com/OpenViCloud/titan-function-worker/controlplane"
 	"github.com/OpenViCloud/titan-function-worker/kube"
 	"github.com/OpenViCloud/titan-function-worker/loop/command"
+	"github.com/OpenViCloud/titan-function-worker/resource/hostname"
 )
 
-// deletePayload mirrors the control plane's function.delete payload.
+// deletePayload mirrors the control plane's function.delete payload. Hostnames are the customer's own hostnames still
+// routed to the function, absent from a control plane that sends none.
 type deletePayload struct {
-	FunctionId string `json:"functionId"`
-	RequestId  string `json:"requestId"`
-	TenantId   string `json:"tenantId"`
+	FunctionId string   `json:"functionId"`
+	RequestId  string   `json:"requestId"`
+	TenantId   string   `json:"tenantId"`
+	Hostnames  []string `json:"hostnames"`
 }
 
-// Delete takes a function off the cluster: its Knative Service (Knative removes the revisions with it), its CronJob
+// Delete takes a function off the cluster: first its own hostnames (their mappings, claims and custom hostnames, before
+// the Service they route to), then its Knative Service (Knative removes the revisions with it), its CronJob
 // with its runs, every version's Secret and any pull pod of its versions, then Done once the Service is gone. The
 // tenant's namespace stays: the tenant's other functions live in it
 // (titan-ops features/ovc-function/design.md#function-lifecycle).
 type Delete struct {
 	cp        *controlplane.Client
 	cluster   Cluster
+	hostnames hostname.Parts
 	clusterId string
 	pollEvery time.Duration
 }
 
-func NewDelete(cp *controlplane.Client, cluster Cluster, clusterId string, pollEvery time.Duration) *Delete {
-	return &Delete{cp: cp, cluster: cluster, clusterId: clusterId, pollEvery: pollEvery}
+func NewDelete(cp *controlplane.Client, cluster Cluster, hostnames hostname.Parts, clusterId string, pollEvery time.Duration) *Delete {
+	return &Delete{cp: cp, cluster: cluster, hostnames: hostnames, clusterId: clusterId, pollEvery: pollEvery}
 }
 
 func (d *Delete) payload(leased command.Leased) (payload deletePayload, namespace, function string, err error) {
@@ -57,6 +62,9 @@ func (d *Delete) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 	payload, namespace, function, err := d.payload(leased)
 	if err != nil {
 		return err
+	}
+	if err := hostname.RemoveAll(ctx, d.hostnames, namespace, payload.Hostnames); err != nil {
+		return fmt.Errorf("remove the function's hostnames: %w", err)
 	}
 	ofTheFunction := kube.LabelFunctionId + "=" + payload.FunctionId
 	if err := d.cluster.Delete(ctx, kube.KnativeServicePath(namespace, function)); err != nil {
@@ -90,7 +98,8 @@ func (d *Delete) Run(ctx context.Context, leased command.Leased, logger *slog.Lo
 }
 
 // GiveUp reads the cluster once more: a delete is done when the cluster no longer has the function, whatever the last
-// run met on the way, so a Service already gone ends Done. One still there, or that cannot be read, ends Failed.
+// run met on the way, so a Service already gone, with no part of its hostnames left, ends Done. One still there, or that
+// cannot be read, ends Failed.
 func (d *Delete) GiveUp(ctx context.Context, leased command.Leased, cause error, logger *slog.Logger) error {
 	var payload deletePayload
 	if err := command.DecodePayload(leased, &payload); err != nil || payload.FunctionId == "" || payload.RequestId == "" {
@@ -101,11 +110,17 @@ func (d *Delete) GiveUp(ctx context.Context, leased command.Leased, cause error,
 		return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonBadCommand, cause))
 	}
 	service, err := d.cluster.KnativeService(ctx, namespace, function)
-	if err == nil && !service.Exists {
-		return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, done(""))
-	}
 	if err != nil {
 		logger.Warn("reading the Knative Service at give-up failed", "error", err)
+	} else if !service.Exists {
+		gone, err := hostname.AllGone(ctx, d.hostnames, namespace, payload.Hostnames)
+		if err == nil && gone {
+			return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, done(""))
+		}
+		if err != nil {
+			logger.Warn("reading the function's hostnames at give-up failed", "error", err)
+		}
+		return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonOf(cause, reasonHostnamesNotDeleted), cause))
 	}
 	return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonOf(cause, reasonNotDeleted), cause))
 }

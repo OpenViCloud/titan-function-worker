@@ -7,6 +7,7 @@ import (
 
 	"github.com/OpenViCloud/titan-function-worker/controlplane"
 	"github.com/OpenViCloud/titan-function-worker/kube"
+	"github.com/OpenViCloud/titan-function-worker/resource/hostname"
 )
 
 // ReconcilableFunction mirrors one row of GET /internal/reconcile/functions?clusterId=. Desired is absent from a
@@ -16,6 +17,8 @@ type ReconcilableFunction struct {
 	TenantId         string           `json:"tenantId"`
 	CurrentExistence string           `json:"currentExistence"`
 	Desired          *DesiredFunction `json:"desired"`
+	// The function's own hostnames, read on the same pass (absent from a control plane that sends none).
+	Hostnames []hostname.Reconcilable `json:"hostnames"`
 }
 
 // DesiredFunction is what the function should be on the cluster: the version it runs, that version's schedule ("" for
@@ -33,8 +36,9 @@ type DesiredFunction struct {
 // row has its desired state, its CronJob, its Service's visibility, the revision the Service serves and that revision's
 // min-scale. A CronJob deleted or edited by hand, a visibility changed by hand, a revision of another version or key
 // generation that became Ready after its deploy gave up, or a serving revision whose min-scale a suspend or resume left
-// behind, is a function not found. It never acts on the cluster and never ends a request.
-func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, clusterId string, logger *slog.Logger) error {
+// behind, is a function not found. Then it observes the function's hostnames (hostname.Observe). It never acts on the
+// cluster and never ends a request.
+func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, hostnames hostname.Parts, clusterId string, logger *slog.Logger) error {
 	var rows []ReconcilableFunction
 	if err := cp.GetJSON(ctx, "/internal/reconcile/functions?clusterId="+url.QueryEscape(clusterId), &rows); err != nil {
 		return err
@@ -70,13 +74,15 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster Cluster, cl
 			}
 			exists = drift == ""
 		}
-		if (row.CurrentExistence == "Exists") == exists {
-			continue
+		if (row.CurrentExistence == "Exists") != exists {
+			if err := sendObservation(ctx, cp, row.Id, ObservationBody{Exists: exists}); err != nil {
+				return err
+			}
+			logger.Info("reconcile report sent", "functionId", row.Id, "recordedExistence", row.CurrentExistence, "exists", exists, "drift", drift)
 		}
-		if err := sendObservation(ctx, cp, row.Id, ObservationBody{Exists: exists}); err != nil {
+		if err := hostname.Observe(ctx, cp, hostnames, row.Id, namespace, row.Hostnames, logger); err != nil {
 			return err
 		}
-		logger.Info("reconcile report sent", "functionId", row.Id, "recordedExistence", row.CurrentExistence, "exists", exists, "drift", drift)
 	}
 	return nil
 }

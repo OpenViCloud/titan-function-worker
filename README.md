@@ -15,9 +15,11 @@ What it runs today:
 |---|---|
 | `function-runtime.sync` | Pulls one runtime image of [OpenViCloud/titan-function-runtimes](https://github.com/OpenViCloud/titan-function-runtimes), pinned by digest, onto every Ready node: a short pod per node that lacks it, pinned to the node and run in the `kata-fc` RuntimeClass (so the layers land on devmapper, where a function image built on them finds them); once each node's kubelet reports the image (`node.status.images`), the pods go and the request ends `Done`. No pod stays to hold the image |
 | `function.deploy` | Makes one version of a function the one it serves: applies the tenant's namespace (template 1), pulls the function image onto every Ready node the same way (its pull pods run `/titan-pull-only`, a path no image has, so the customer's code never starts in the system namespace), applies the version's immutable Secret (its environment variables, and the values of its secrets, which it reads from the control plane's `GET /internal/functions/{functionId}/versions/{versionId}/secret-values` only when the version has secrets; and `TITAN_KEY_SHA256` when the payload's optional `key {generation, sha256}` has a hash: a generation above 0 makes the revision, and the Secret named as it, `fn<26>-<26>-k<generation>`, so a new key is a new revision of the same version) and, unless the Service's template already names the version's revision (Knative's webhook refuses that template applied again), its Knative Service (template 2); once the version's revision is Ready and the one the Service serves, applies its CronJob (template 3) when the version has a schedule, or deletes the function's CronJob when it has none, and ends `Done` with the Service's name `fn<26>`. The payload's optional `cronTimeoutSeconds` (absent or 0 is `timeoutSeconds`; below 0 the command fails for good) is how long a run of the CronJob may last (`activeDeadlineSeconds` of its Job, and `TITAN_TIMEOUT_SECONDS` of its container); the URL keeps `timeoutSeconds`. The payload's optional `minInstances` (absent is 0; below `maxInstances`, else the command fails for good) is the template's `min-scale`; a deploy that runs while the Service is cluster-local (a suspended tenant's) takes the new revision's kept instances off again. Deploying an older version applies that version's templates again |
-| `function.delete` | Deletes the function's Knative Service, its CronJob with its runs, its versions' Secrets and any pull pod of it, and ends `Done` once the Service is gone; the tenant's namespace stays |
+| `function.delete` | Removes the function's own hostnames that the payload's optional `hostnames` names (each as `function.hostname-delete` does), then deletes the function's Knative Service, its CronJob with its runs, its versions' Secrets and any pull pod of it, and ends `Done` once the Service is gone; the tenant's namespace stays |
 | `function.suspend` | A suspended tenant's function: labels its Knative Service `networking.knative.dev/visibility: cluster-local` (off the public gateway; it still answers inside the cluster) and sets its CronJob's `suspend`, each only when the cluster has it, then ends `Done`. It applies as its own field manager, `titan-function-worker-suspension`, so a deploy that applies the function's templates again keeps what it set; a deploy that makes the CronJob of a function whose Service is cluster-local suspends it. A function that has a revision serving, whose template or whose serving Revision keeps instances (`min-scale` above 0), has that Revision's `min-scale` set to 0, so no instance is kept while the tenant is suspended; a Revision that cannot be read (it is read only when the template keeps none) fails the command. A run already started goes on |
 | `function.resume` | The same objects without the label, with `suspend: false`, and, when the template keeps instances, the serving Revision's `min-scale` set to the template's again: the function is back on the public gateway, its schedule runs and its kept instances come back |
+| `function.hostname-create` | A customer's own hostname for a function: a `ClusterDomainClaim` named by the hostname that gives it to the tenant's namespace (a claim of another namespace fails the command for good), a `DomainMapping` of that name in the namespace that points at the function's Knative Service, a wait until the mapping is Ready, then, with Cloudflare set, the custom hostname on the zone (a DV certificate checked over HTTP), found again rather than added twice; ends `Done` with the state it reads: `WaitingForDns` until Cloudflare sees the customer's CNAME, `WaitingForCertificate` until the certificate is issued, then `Active` (`Active` at once without Cloudflare) |
+| `function.hostname-delete` | Deletes the hostname's mapping, its claim (only one that gives the name to the tenant's namespace) and, with Cloudflare set, its custom hostname, skipping each part not there, and ends `Done` |
 
 A reconciler reads the cluster every `RECONCILE_INTERVAL` and reports, for each runtime the control plane knows in the
 cluster, whether every Ready node has its image (`exists`), and for each function, whether it is in its tenant's
@@ -28,7 +30,10 @@ revision the Service serves (`latestReadyRevisionName` named for the running ver
 plane sends; not compared when it sends no `keyGeneration` or the Service has no Ready revision) and that revision's
 `min-scale` (keeps no instance while the tenant is suspended, keeps instances when the template does while it is not; only
 keeping or not keeping is compared): a key change or deploy that gave up and became Ready later, or a suspend or resume
-that gave up half way, makes the function not found.
+that gave up half way, makes the function not found. On the same pass it reports, for each hostname of the function,
+whether every part is there (the claim for the tenant's namespace, the mapping, and with Cloudflare set the custom
+hostname) and its state, only when that differs from what the control plane recorded; a hostname not there whose state
+the control plane does not know is not reported.
 
 With a log store set (`VICTORIALOGS_*`), a loop of its own reads every `RUNS_INTERVAL` the Jobs of the worker's CronJobs:
 each run the Job controller stopped at its deadline (`DeadlineExceeded`) gets one line in its function's log, stream
@@ -72,6 +77,7 @@ pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 | `POLL_INTERVAL` | `2s` | How often an idle worker asks for a command |
 | `RECONCILE_INTERVAL` | `2m` | How often the reconciler reads the cluster |
 | `VICTORIALOGS_URL`, `VICTORIALOGS_USERNAME`, `VICTORIALOGS_PASSWORD` | none | The function cluster's VictoriaLogs and its Basic Auth: all three, or none (no run's stop is written) |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | none | The Cloudflare zone of the function domain and a token that edits its custom hostnames: both, or neither (a hostname is then only claimed and mapped on the cluster) |
 | `RUNS_INTERVAL` | `30s` | How often the runs of the CronJobs are read: template 3 keeps five runs of each kind and a Job goes 300 s after it ended, so a run's Job may be gone five minutes after it failed |
 | `POD_CIDRS`, `SERVICE_CIDRS`, `NODE_CIDRS` | required | The cluster's pod, service and node ranges, comma-separated: a tenant's pod may not reach them (template 1's egress). Each family of the pods needs its service and node range |
 
@@ -88,12 +94,14 @@ pass; the CI run's summary carries its digest.
 | `kube/` | The port to the API server (server-side apply as `titan-function-worker`, a suspension as `titan-function-worker-suspension`), and every name and manifest Titan puts on the cluster |
 | `controlplane/` | Calls the control plane's `/internal` |
 | `victorialogs/` | Writes lines into the function cluster's VictoriaLogs |
+| `cloudflare/` | Adds, reads and deletes the custom hostnames of the function domain's Cloudflare zone |
 | `contract/` | The control plane's list of command kinds, and the commit it was copied from |
 | `testsupport/` | A fake control plane and a log capture, for tests only |
 
 A package imports only along its role (`TestPackageDependencies_FollowTheRoles`): `loop` knows no resource, `kube` and
 `controlplane` know neither, and a resource uses another only through an edge named with its reason (`resource/function`
-pulls with `resource/runtime`'s loop); `victorialogs` knows neither, and only `main` and `resource` import it (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
+pulls with `resource/runtime`'s loop, and `resource/function` removes and observes a function's hostnames with
+`resource/hostname`); `victorialogs` and `cloudflare` know neither, and only `main` and `resource` import them (titan-ops architecture/worker-structure.md#worker-layout). Each command logs
 `commandId`, `leaseId`, `kind`, `key`, `clusterId`, `attempt` and `maxAttempts`; no token, password or Secret is logged, nor a
 payload whole (a pull logs the image it pulls), nor a secret's value: the API server's answer to a Secret it refuses is
 not kept in the error either, since it can quote the Secret.
