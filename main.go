@@ -16,11 +16,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/OpenViCloud/titan-function-worker/cloudflare"
 	"github.com/OpenViCloud/titan-function-worker/controlplane"
 	"github.com/OpenViCloud/titan-function-worker/kube"
 	"github.com/OpenViCloud/titan-function-worker/loop/command"
 	"github.com/OpenViCloud/titan-function-worker/loop/reconcile"
 	"github.com/OpenViCloud/titan-function-worker/resource/function"
+	"github.com/OpenViCloud/titan-function-worker/resource/hostname"
 	"github.com/OpenViCloud/titan-function-worker/resource/runtime"
 	"github.com/OpenViCloud/titan-function-worker/victorialogs"
 )
@@ -34,6 +36,9 @@ const (
 	functionDeleteTimeout = 2 * time.Minute
 	// A suspend or a resume is two reads and up to three applies.
 	functionSuspensionTimeout = 2 * time.Minute
+	// An add is two applies, the wait for the mapping (Ready under 2 s when measured on prd) and two calls to Cloudflare;
+	// a delete is up to five calls.
+	hostnameTimeout = 3 * time.Minute
 	// How often a sync, a deploy or a delete reads the cluster while it waits.
 	pollEvery = 2 * time.Second
 	// One count is one minute of each instance, and the minutes of the cron runs that ended, to the control plane's meter, so this is not a setting
@@ -65,7 +70,7 @@ func main() {
 	cp := controlplane.New(loaded.cpBaseUrl, loaded.cpInternalToken)
 	running := []runner{
 		command.NewLoop(cp, routes(cp, cluster, loaded), loaded.pollInterval, logger),
-		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster), loaded.reconcileInterval, logger),
+		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster, hostnameParts(cluster, loaded)), loaded.reconcileInterval, logger),
 	}
 	// The instance-minutes (instances alive, cron runs that ended), counted every minute for the meter; the same loop as the reconciler, a pass of its own.
 	running = append(running, reconcile.NewRunner(cp, loaded.clusterId, usageCounters(cluster), usageEvery, logger))
@@ -88,7 +93,8 @@ func main() {
 		}
 	}()
 	logger.Info("function-worker started", "controlPlane", loaded.cpBaseUrl, "clusterId", loaded.clusterId,
-		"pollInterval", loaded.pollInterval, "reconcileInterval", loaded.reconcileInterval, "logsRuns", loaded.logs != nil)
+		"pollInterval", loaded.pollInterval, "reconcileInterval", loaded.reconcileInterval, "logsRuns", loaded.logs != nil,
+		"cloudflare", loaded.cloudflare != nil)
 
 	<-ctx.Done()
 	logger.Info("shutting down")
@@ -100,14 +106,26 @@ func main() {
 
 // routes: every kind this worker runs, each with the longest it may take. A nil client or cluster builds the table for
 // the tests that read only its kinds and timeouts.
-func routes(cp *controlplane.Client, cluster function.Cluster, loaded config) map[string]command.Route {
+func routes(cp *controlplane.Client, cluster *kube.Client, loaded config) map[string]command.Route {
+	hostnames := hostnameParts(cluster, loaded)
 	return map[string]command.Route{
-		"function-runtime.sync": {Handler: runtime.NewSync(cp, cluster, loaded.clusterId, pollEvery), Timeout: runtimeSyncTimeout},
-		"function.deploy":       {Handler: function.NewDeploy(cp, cluster, loaded.clusterId, loaded.network, pollEvery), Timeout: functionDeployTimeout},
-		"function.delete":       {Handler: function.NewDelete(cp, cluster, loaded.clusterId, pollEvery), Timeout: functionDeleteTimeout},
-		"function.suspend":      {Handler: function.NewSuspend(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
-		"function.resume":       {Handler: function.NewResume(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
+		"function-runtime.sync":    {Handler: runtime.NewSync(cp, cluster, loaded.clusterId, pollEvery), Timeout: runtimeSyncTimeout},
+		"function.deploy":          {Handler: function.NewDeploy(cp, cluster, loaded.clusterId, loaded.network, pollEvery), Timeout: functionDeployTimeout},
+		"function.delete":          {Handler: function.NewDelete(cp, cluster, hostnames, loaded.clusterId, pollEvery), Timeout: functionDeleteTimeout},
+		"function.suspend":         {Handler: function.NewSuspend(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
+		"function.resume":          {Handler: function.NewResume(cp, cluster, loaded.clusterId), Timeout: functionSuspensionTimeout},
+		"function.hostname-create": {Handler: hostname.NewCreate(cp, hostnames, loaded.clusterId, pollEvery), Timeout: hostnameTimeout},
+		"function.hostname-delete": {Handler: hostname.NewDelete(cp, hostnames, loaded.clusterId), Timeout: hostnameTimeout},
 	}
+}
+
+// hostnameParts: the cluster, and Cloudflare only when it is configured.
+func hostnameParts(cluster *kube.Client, loaded config) hostname.Parts {
+	parts := hostname.Parts{Cluster: cluster}
+	if loaded.cloudflare != nil {
+		parts.Edge = cloudflare.New(cloudflare.ApiUrl, loaded.cloudflare.token, loaded.cloudflare.zoneId, &http.Client{Timeout: 30 * time.Second})
+	}
+	return parts
 }
 
 // runLoggers: the one kind of the runs' runner, which writes into the log store, not to the control plane.
@@ -128,13 +146,13 @@ func usageCounters(cluster *kube.Client) []reconcile.Kind {
 	}
 }
 
-func reconcilers(cluster function.Cluster) []reconcile.Kind {
+func reconcilers(cluster *kube.Client, hostnames hostname.Parts) []reconcile.Kind {
 	return []reconcile.Kind{
 		{Name: "function-runtimes", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
 			return runtime.Reconcile(ctx, cp, cluster, clusterId, logger)
 		}},
 		{Name: "functions", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
-			return function.Reconcile(ctx, cp, cluster, clusterId, logger)
+			return function.Reconcile(ctx, cp, cluster, hostnames, clusterId, logger)
 		}},
 	}
 }

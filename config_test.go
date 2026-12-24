@@ -185,3 +185,46 @@ func TestRoutes_SuspendAndResume_AreRoutedWithATimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfig_Cloudflare_IsAllOrNothing_AndNeverSaysTheToken(t *testing.T) {
+	loaded, err := loadConfig(lookupFrom(required()))
+	if err != nil || loaded.cloudflare != nil {
+		t.Fatalf("without Cloudflare: err %v, cloudflare %+v", err, loaded.cloudflare)
+	}
+
+	values := required()
+	values["CLOUDFLARE_API_TOKEN"], values["CLOUDFLARE_ZONE_ID"] = "cf-secret", "zone123"
+	loaded, err = loadConfig(lookupFrom(values))
+	if err != nil || loaded.cloudflare == nil || *loaded.cloudflare != (cloudflareZone{token: "cf-secret", zoneId: "zone123"}) {
+		t.Fatalf("err %v, cloudflare %+v", err, loaded.cloudflare)
+	}
+
+	for _, missing := range []string{"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"} {
+		partial := map[string]string{}
+		for key, value := range values {
+			partial[key] = value
+		}
+		delete(partial, missing)
+		if _, err := loadConfig(lookupFrom(partial)); err == nil || !strings.Contains(err.Error(), "CLOUDFLARE_") || strings.Contains(err.Error(), "cf-secret") {
+			t.Errorf("without %s: err %v", missing, err)
+		}
+	}
+}
+
+func TestRoutes_TheHostnameKinds_AreRoutedWithATimeout(t *testing.T) {
+	routes := routes(nil, nil, config{})
+	for _, kind := range []string{"function.hostname-create", "function.hostname-delete"} {
+		if route, found := routes[kind]; !found || route.Timeout <= 0 {
+			t.Errorf("%s: %+v", kind, route)
+		}
+	}
+}
+
+func TestHostnameParts_HaveCloudflareOnlyWhenItIsConfigured(t *testing.T) {
+	if parts := hostnameParts(nil, config{}); parts.Edge != nil {
+		t.Errorf("without Cloudflare: %+v", parts)
+	}
+	if parts := hostnameParts(nil, config{cloudflare: &cloudflareZone{token: "t", zoneId: "z"}}); parts.Edge == nil {
+		t.Errorf("with Cloudflare: %+v", parts)
+	}
+}

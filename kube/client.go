@@ -226,16 +226,18 @@ var resourceOf = map[string]struct {
 	plural     string
 	namespaced bool
 }{
-	"v1/Namespace":                       {"/api/v1", "namespaces", false},
-	"v1/ServiceAccount":                  {"/api/v1", "serviceaccounts", true},
-	"v1/ResourceQuota":                   {"/api/v1", "resourcequotas", true},
-	"v1/LimitRange":                      {"/api/v1", "limitranges", true},
-	"v1/Pod":                             {"/api/v1", "pods", true},
-	"v1/Secret":                          {"/api/v1", "secrets", true},
-	"networking.k8s.io/v1/NetworkPolicy": {"/apis/networking.k8s.io/v1", "networkpolicies", true},
-	"batch/v1/CronJob":                   {"/apis/batch/v1", "cronjobs", true},
-	"serving.knative.dev/v1/Service":     {"/apis/serving.knative.dev/v1", "services", true},
-	"serving.knative.dev/v1/Revision":    {"/apis/serving.knative.dev/v1", "revisions", true},
+	"v1/Namespace":                              {"/api/v1", "namespaces", false},
+	"v1/ServiceAccount":                         {"/api/v1", "serviceaccounts", true},
+	"v1/ResourceQuota":                          {"/api/v1", "resourcequotas", true},
+	"v1/LimitRange":                             {"/api/v1", "limitranges", true},
+	"v1/Pod":                                    {"/api/v1", "pods", true},
+	"v1/Secret":                                 {"/api/v1", "secrets", true},
+	"networking.k8s.io/v1/NetworkPolicy":        {"/apis/networking.k8s.io/v1", "networkpolicies", true},
+	"batch/v1/CronJob":                          {"/apis/batch/v1", "cronjobs", true},
+	"serving.knative.dev/v1/Service":            {"/apis/serving.knative.dev/v1", "services", true},
+	"serving.knative.dev/v1/Revision":           {"/apis/serving.knative.dev/v1", "revisions", true},
+	"serving.knative.dev/v1beta1/DomainMapping": {"/apis/serving.knative.dev/v1beta1", "domainmappings", true},
+	"networking.internal.knative.dev/v1alpha1/ClusterDomainClaim": {"/apis/networking.internal.knative.dev/v1alpha1", "clusterdomainclaims", false},
 }
 
 // PathOf is the API path of object, from its apiVersion, kind, namespace and name.

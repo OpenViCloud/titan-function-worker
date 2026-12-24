@@ -22,10 +22,17 @@ type config struct {
 	network           kube.ClusterNetwork
 	// The function cluster's log store; nil when the worker writes no run's stop.
 	logs *logStore
+	// The Cloudflare zone of the function domain; nil when the worker adds no custom hostname to Cloudflare, as on dev
+	// (titan-ops features/ovc-function/design.md#function-custom-domain).
+	cloudflare *cloudflareZone
 }
 
 type logStore struct {
 	url, username, password string
+}
+
+type cloudflareZone struct {
+	token, zoneId string
 }
 
 // loadConfig reads the environment through lookup. The control plane and the cluster the worker runs in are required:
@@ -60,7 +67,23 @@ func loadConfig(lookup func(string) string) (config, error) {
 	if loaded.logs, err = logStoreOf(lookup); err != nil {
 		return config{}, err
 	}
+	if loaded.cloudflare, err = cloudflareZoneOf(lookup); err != nil {
+		return config{}, err
+	}
 	return loaded, nil
+}
+
+// cloudflareZoneOf reads the zone and its token, both or neither: a token without its zone, or the reverse, would leave
+// every hostname without its custom hostname without a word.
+func cloudflareZoneOf(lookup func(string) string) (*cloudflareZone, error) {
+	zone := cloudflareZone{token: lookup("CLOUDFLARE_API_TOKEN"), zoneId: lookup("CLOUDFLARE_ZONE_ID")}
+	if zone == (cloudflareZone{}) {
+		return nil, nil
+	}
+	if zone.token == "" || zone.zoneId == "" {
+		return nil, errors.New("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID go together: set both, or neither")
+	}
+	return &zone, nil
 }
 
 // logStoreOf reads the log store, all three variables or none: half of it would leave the lines unwritten without a

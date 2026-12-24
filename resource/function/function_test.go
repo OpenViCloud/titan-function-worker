@@ -13,6 +13,7 @@ import (
 
 	"github.com/OpenViCloud/titan-function-worker/kube"
 	"github.com/OpenViCloud/titan-function-worker/loop/command"
+	"github.com/OpenViCloud/titan-function-worker/resource/hostname"
 	"github.com/OpenViCloud/titan-function-worker/testsupport"
 )
 
@@ -497,7 +498,7 @@ func TestDelete_DeletesTheServiceTheCronJobTheSecretsAndThePullPods_AndEndsDoneO
 	cluster := withService(newFakeCluster("a"))
 	cluster.goneAfter = 2
 
-	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
+	err := NewDelete(cp.Client(), cluster, hostname.Parts{}, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
 
 	if err != nil {
 		t.Fatal(err)
@@ -523,7 +524,7 @@ func TestDelete_AServiceThatStays_IsRetryable_AndEndsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 
-	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(ctx, leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
+	err := NewDelete(cp.Client(), cluster, hostname.Parts{}, clusterId, time.Millisecond).Run(ctx, leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
 
 	if err == nil || !command.IsRetryable(err) || len(cp.Requests()) != 0 {
 		t.Fatalf("err %v, requests %v", err, cp.Requests())
@@ -542,7 +543,7 @@ func TestDelete_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T)
 	} {
 		cp := testsupport.NewControlPlane(t)
 		cluster := withService(newFakeCluster("a"))
-		err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).Run(bounded(t), given, testsupport.DiscardLogger())
+		err := NewDelete(cp.Client(), cluster, hostname.Parts{}, clusterId, time.Millisecond).Run(bounded(t), given, testsupport.DiscardLogger())
 		if err == nil || command.IsRetryable(err) || len(cluster.deletes) != 0 || len(cp.Requests()) != 0 {
 			t.Errorf("%s: err %v, deletes %v, requests %v", name, err, cluster.deletes, cp.Requests())
 		}
@@ -567,7 +568,7 @@ func TestDelete_GiveUp_EndsDoneWhenTheServiceIsGone_AndFailedWhenItIsStillThereO
 	} {
 		cp := testsupport.NewControlPlane(t)
 
-		err := NewDelete(cp.Client(), tc.cluster, clusterId, time.Millisecond).GiveUp(context.Background(), leased("function.delete", deletePayloadOf(), 5), cause, testsupport.DiscardLogger())
+		err := NewDelete(cp.Client(), tc.cluster, hostname.Parts{}, clusterId, time.Millisecond).GiveUp(context.Background(), leased("function.delete", deletePayloadOf(), 5), cause, testsupport.DiscardLogger())
 
 		var body RequestEnd
 		ends := cp.RequestsTo("PATCH " + requestPath)
@@ -584,7 +585,7 @@ func TestDelete_GiveUp_OfACommandForAnotherCluster_EndsFailed_WithoutReadingTheC
 	given := leased("function.delete", deletePayloadOf(), 1)
 	given.ClusterId = "fn-elsewhere"
 
-	err := NewDelete(cp.Client(), cluster, clusterId, time.Millisecond).GiveUp(context.Background(), given, badCommand(errors.New("another cluster")), testsupport.DiscardLogger())
+	err := NewDelete(cp.Client(), cluster, hostname.Parts{}, clusterId, time.Millisecond).GiveUp(context.Background(), given, badCommand(errors.New("another cluster")), testsupport.DiscardLogger())
 
 	var body RequestEnd
 	ends := cp.RequestsTo("PATCH " + requestPath)
@@ -610,7 +611,7 @@ func TestReconcile_ReportsOnlyWhatDiffersFromTheRecord(t *testing.T) {
 	}
 	logger, logs := testsupport.NewLogCapture(t)
 
-	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+	if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, logger); err != nil {
 		t.Fatal(err)
 	}
 
@@ -630,7 +631,7 @@ func TestReconcile_AServiceThatCannotBeRead_ReportsNothing_AndFailsTheCycle(t *t
 	cluster := newFakeCluster("a")
 	cluster.serviceErr = errors.New("503")
 
-	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
+	if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, testsupport.DiscardLogger()); err == nil {
 		t.Fatal("a read error says nothing about the function: no error")
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
@@ -649,7 +650,7 @@ func TestReconcile_AServingRevisionThatCannotBeRead_ReportsNothing_AndFailsTheCy
 	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true, LatestReadyRevision: revisionNamed(t, versionId, 0), TemplateMinScale: "3"}
 	cluster.revisionErr = errors.New("503")
 
-	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err == nil {
+	if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, testsupport.DiscardLogger()); err == nil {
 		t.Fatal("a read error says nothing about the revision: no error")
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
@@ -934,7 +935,7 @@ func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenItsCro
 		cluster.crons[namespace+"/"+function] = test.cron
 		logger, logs := testsupport.NewLogCapture(t)
 
-		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+		if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, logger); err != nil {
 			t.Fatal(err)
 		}
 
@@ -988,7 +989,7 @@ func TestReconcile_ARowWithItsKeyGeneration_ReportsTheFunctionNotFound_WhenTheSe
 			TemplateRevision: revisionNamed(t, versionId, 3)}
 		logger, logs := testsupport.NewLogCapture(t)
 
-		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+		if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, logger); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1019,7 +1020,7 @@ func TestReconcile_ARowWithoutItsDesiredState_ReadsNoCronJob(t *testing.T) {
 	cluster.services[namespace+"/"+function] = kube.ServiceState{Exists: true}
 	cluster.cronErr = errors.New("a read of the CronJob")
 
-	if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, testsupport.DiscardLogger()); err != nil {
+	if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, testsupport.DiscardLogger()); err != nil {
 		t.Fatal(err)
 	}
 	if sent := cp.RequestsTo("PATCH /internal/functions/"); len(sent) != 0 {
@@ -1190,7 +1191,7 @@ func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheSer
 		}
 		logger, logs := testsupport.NewLogCapture(t)
 
-		if err := Reconcile(context.Background(), cp.Client(), cluster, clusterId, logger); err != nil {
+		if err := Reconcile(context.Background(), cp.Client(), cluster, hostname.Parts{}, clusterId, logger); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1208,5 +1209,118 @@ func TestReconcile_ARowWithItsDesiredState_ReportsTheFunctionNotFound_WhenTheSer
 		if records := logs.Records("reconcile report sent"); len(records) != 1 || records[0]["drift"] != "minScale" {
 			t.Errorf("%s: log %v", name, records)
 		}
+	}
+}
+
+// fakeDomains: the claims and mappings of hostnames on the cluster, for the function's delete and reconciler.
+type fakeDomains struct {
+	claims   map[string]kube.ClaimState
+	mappings map[string]kube.MappingState
+	deletes  []string
+	readErr  error
+}
+
+func newFakeDomains(hostnames ...string) *fakeDomains {
+	d := &fakeDomains{claims: map[string]kube.ClaimState{}, mappings: map[string]kube.MappingState{}}
+	for _, h := range hostnames {
+		d.claims[h] = kube.ClaimState{Exists: true, Namespace: namespace}
+		d.mappings[namespace+"/"+h] = kube.MappingState{Exists: true, Ready: "True"}
+	}
+	return d
+}
+
+func (d *fakeDomains) Apply(ctx context.Context, object kube.Object) error {
+	return errors.New("not in these tests")
+}
+
+func (d *fakeDomains) Delete(ctx context.Context, path string) error {
+	d.deletes = append(d.deletes, path)
+	for h := range d.claims {
+		if kube.DomainClaimPath(h) == path {
+			delete(d.claims, h)
+		}
+	}
+	for key := range d.mappings {
+		ns, h, _ := strings.Cut(key, "/")
+		if kube.DomainMappingPath(ns, h) == path {
+			delete(d.mappings, key)
+		}
+	}
+	return nil
+}
+
+func (d *fakeDomains) ReadDomainClaim(ctx context.Context, h string) (kube.ClaimState, error) {
+	return d.claims[h], d.readErr
+}
+
+func (d *fakeDomains) ReadDomainMapping(ctx context.Context, ns, h string) (kube.MappingState, error) {
+	return d.mappings[ns+"/"+h], d.readErr
+}
+
+func TestDelete_RemovesTheFunctionsHostnamesBeforeItsService(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := withService(newFakeCluster("a"))
+	domains := newFakeDomains("a.example.com", "b.example.com")
+	payload := deletePayloadOf()
+	payload["hostnames"] = []string{"a.example.com", "b.example.com"}
+
+	err := NewDelete(cp.Client(), cluster, hostname.Parts{Cluster: domains}, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", payload, 1), testsupport.DiscardLogger())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(domains.claims) != 0 || len(domains.mappings) != 0 {
+		t.Fatalf("left: %v %v", domains.claims, domains.mappings)
+	}
+	function, _ := kube.FunctionName(functionId)
+	if cluster.deletes[0] != "delete "+kube.KnativeServicePath(namespace, function) {
+		t.Fatalf("deletes %v", cluster.deletes)
+	}
+}
+
+func TestDelete_AHostnameThatCannotBeRemoved_IsRetryable_AndLeavesTheService(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := withService(newFakeCluster("a"))
+	domains := newFakeDomains("a.example.com")
+	domains.readErr = errors.New("503")
+	payload := deletePayloadOf()
+	payload["hostnames"] = []string{"a.example.com"}
+
+	err := NewDelete(cp.Client(), cluster, hostname.Parts{Cluster: domains}, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", payload, 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cluster.deletes) != 0 || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, deletes %v, requests %v", err, cluster.deletes, cp.Requests())
+	}
+}
+
+func TestDelete_GiveUp_AServiceGoneButAHostnameLeft_EndsFailed(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	payload := deletePayloadOf()
+	payload["hostnames"] = []string{"a.example.com"}
+
+	err := NewDelete(cp.Client(), newFakeCluster("a"), hostname.Parts{Cluster: newFakeDomains("a.example.com")}, clusterId, time.Millisecond).GiveUp(context.Background(), leased("function.delete", payload, 5), errors.New("x"), testsupport.DiscardLogger())
+
+	var body RequestEnd
+	ends := cp.RequestsTo("PATCH " + requestPath)
+	if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" || body.Reason != reasonNotDeleted {
+		t.Fatalf("err %v, requests %v", err, cp.Requests())
+	}
+}
+
+func TestReconcile_ObservesTheHostnamesOfEachFunction_EvenOneWhoseServiceIsGone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK, `[{"id":"`+functionId+`","tenantId":"`+tenantId+`","currentExistence":"NotFound",
+		"hostnames":[{"id":"h1","hostname":"a.example.com","currentState":null},{"id":"h2","hostname":"b.example.com","currentState":"Active"}]}]`)
+
+	if err := Reconcile(context.Background(), cp.Client(), newFakeCluster("a"), hostname.Parts{Cluster: newFakeDomains("a.example.com")}, clusterId, testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+
+	base := "PATCH /internal/functions/" + functionId + "/hostnames/"
+	if h1 := cp.RequestsTo(base + "h1/observation"); len(h1) != 1 || h1[0].Body != `{"exists":true,"observed":{"state":"Active"}}` {
+		t.Errorf("h1: %v", cp.Requests())
+	}
+	if h2 := cp.RequestsTo(base + "h2/observation"); len(h2) != 1 || h2[0].Body != `{"exists":false}` {
+		t.Errorf("h2: %v", cp.Requests())
 	}
 }

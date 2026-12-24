@@ -13,20 +13,22 @@ const modulePath = "github.com/OpenViCloud/titan-function-worker"
 
 // Each package belongs to one role, named by its first directory (titan-ops architecture/worker-structure.md#worker-layout).
 // main wires everything · loop runs the work and knows no resource · resource holds one resource each · kube,
-// controlplane and victorialogs talk to the outside and know neither loop nor resource.
+// controlplane, victorialogs and cloudflare talk to the outside and know neither loop nor resource.
 var allowedGroupEdges = map[string][]string{
-	"main":         {"loop", "resource", "kube", "controlplane", "victorialogs"},
+	"main":         {"loop", "resource", "kube", "controlplane", "victorialogs", "cloudflare"},
 	"loop":         {"kube", "controlplane"},
-	"resource":     {"loop", "resource", "kube", "controlplane", "victorialogs"},
+	"resource":     {"loop", "resource", "kube", "controlplane", "victorialogs", "cloudflare"},
 	"kube":         {},
 	"controlplane": {},
 	"victorialogs": {},
+	"cloudflare":   {},
 	"testsupport":  {"kube", "controlplane"},
 }
 
 // A resource may use another resource only through an edge named here, with its reason.
 var resourceEdgeAllowlist = map[string]string{
-	"resource/function -> resource/runtime": "a deploy puts the function image on every node with the runtime sync's pull loop",
+	"resource/function -> resource/runtime":  "a deploy puts the function image on every node with the runtime sync's pull loop",
+	"resource/function -> resource/hostname": "a delete removes the function's hostnames before its Service, and the function reconciler observes them on the same pass",
 }
 
 // Resources implement loop/command's Handler; the reconcile loop calls them, never the other way round.
