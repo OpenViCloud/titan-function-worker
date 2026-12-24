@@ -1293,7 +1293,7 @@ func TestDelete_AHostnameThatCannotBeRemoved_IsRetryable_AndLeavesTheService(t *
 	}
 }
 
-func TestDelete_GiveUp_AServiceGoneButAHostnameLeft_EndsFailed(t *testing.T) {
+func TestDelete_GiveUp_AServiceGoneButAHostnameLeft_EndsFailed_SayingAHostnameIsLeft(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	payload := deletePayloadOf()
 	payload["hostnames"] = []string{"a.example.com"}
@@ -1302,7 +1302,7 @@ func TestDelete_GiveUp_AServiceGoneButAHostnameLeft_EndsFailed(t *testing.T) {
 
 	var body RequestEnd
 	ends := cp.RequestsTo("PATCH " + requestPath)
-	if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" || body.Reason != reasonNotDeleted {
+	if err != nil || len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" || body.Reason != reasonHostnamesNotDeleted {
 		t.Fatalf("err %v, requests %v", err, cp.Requests())
 	}
 }

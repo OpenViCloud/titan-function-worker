@@ -25,7 +25,8 @@ type createPayload struct {
 
 // Create claims the hostname for the tenant's namespace, maps it to the function's Knative Service, waits for the
 // mapping to be Ready, then adds the custom hostname to Cloudflare (or finds the one an earlier run added), and ends
-// Done with the state Cloudflare gives: the customer's CNAME and the certificate come after, which the reconciler reads.
+// Done with the state Cloudflare gives (Active without Cloudflare): the customer's CNAME and the certificate come after,
+// which the reconciler reads.
 type Create struct {
 	cp        *controlplane.Client
 	parts     Parts

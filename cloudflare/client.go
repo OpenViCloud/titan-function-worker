@@ -93,7 +93,8 @@ func (c *Client) Find(ctx context.Context, hostname string) (*CustomHostname, er
 	return nil, nil
 }
 
-// Create adds hostname to the zone with a DV certificate checked over HTTP, as the spike measured it.
+// Create adds hostname to the zone with a DV certificate checked over HTTP (titan-ops
+// features/ovc-function/design.md#function-custom-domain).
 func (c *Client) Create(ctx context.Context, hostname string) (CustomHostname, error) {
 	body := map[string]any{"hostname": hostname, "ssl": map[string]any{"method": "http", "type": "dv"}}
 	var created apiHostname

@@ -12,13 +12,14 @@ import (
 
 // The fixed reasons of a give-up, one per cause an operator acts on differently; the raw error goes to the detail.
 const (
-	reasonNotDeployed  = "The function version could not be deployed onto the cluster."
-	reasonNotReady     = "The function version's revision did not become ready."
-	reasonNotDeleted   = "The function is still on the cluster."
-	reasonNotSuspended = "The function could not be taken off the public gateway, its schedule stopped or its kept instances scaled to zero."
-	reasonNotResumed   = "The function could not be put back on the public gateway, its schedule resumed or its kept instances scaled up."
-	reasonRefused      = "The cluster's API server refused a request of the worker."
-	reasonBadCommand   = "The function command is not one this worker can run."
+	reasonNotDeployed         = "The function version could not be deployed onto the cluster."
+	reasonNotReady            = "The function version's revision did not become ready."
+	reasonNotDeleted          = "The function is still on the cluster."
+	reasonHostnamesNotDeleted = "A hostname of the function is still on the cluster or on Cloudflare."
+	reasonNotSuspended        = "The function could not be taken off the public gateway, its schedule stopped or its kept instances scaled to zero."
+	reasonNotResumed          = "The function could not be put back on the public gateway, its schedule resumed or its kept instances scaled up."
+	reasonRefused             = "The cluster's API server refused a request of the worker."
+	reasonBadCommand          = "The function command is not one this worker can run."
 )
 
 // RequestEnd is the body of PATCH /internal/functions/{functionId}/requests/{requestId}: the report that ends the

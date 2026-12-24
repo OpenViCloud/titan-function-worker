@@ -110,14 +110,17 @@ func (d *Delete) GiveUp(ctx context.Context, leased command.Leased, cause error,
 		return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonBadCommand, cause))
 	}
 	service, err := d.cluster.KnativeService(ctx, namespace, function)
-	if err == nil && !service.Exists {
-		var gone bool
-		if gone, err = hostname.AllGone(ctx, d.hostnames, namespace, payload.Hostnames); err == nil && gone {
-			return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, done(""))
-		}
-	}
 	if err != nil {
 		logger.Warn("reading the Knative Service at give-up failed", "error", err)
+	} else if !service.Exists {
+		gone, err := hostname.AllGone(ctx, d.hostnames, namespace, payload.Hostnames)
+		if err == nil && gone {
+			return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, done(""))
+		}
+		if err != nil {
+			logger.Warn("reading the function's hostnames at give-up failed", "error", err)
+		}
+		return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonOf(cause, reasonHostnamesNotDeleted), cause))
 	}
 	return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonOf(cause, reasonNotDeleted), cause))
 }

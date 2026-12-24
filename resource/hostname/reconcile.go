@@ -17,7 +17,7 @@ type Reconcilable struct {
 
 // Observe reports, for each hostname of one function, whether every part of it is there and its state, and only when
 // that differs from what the control plane recorded. A hostname not there is reported only when the control plane
-// recorded a state; it records none for one not found already, one Unknown, or one whose operation waits, so an Unknown
+// recorded a state; it records none for one not found already, one Unknown, or one whose create waits, so an Unknown
 // hostname that is gone stays Unknown. It never acts on the cluster or on Cloudflare and never ends a request.
 func Observe(ctx context.Context, cp *controlplane.Client, parts Parts, functionId, namespace string, rows []Reconcilable, logger *slog.Logger) error {
 	for _, row := range rows {
