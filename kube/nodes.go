@@ -1,6 +1,9 @@
 package kube
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // Node is one machine of the cluster as the worker reads it: its name and the images its kubelet reports.
 type Node struct {
@@ -11,6 +14,23 @@ type Node struct {
 // HasImage says whether the node's kubelet reports image (a name such as "ghcr.io/…@sha256:…") among its images.
 func (n Node) HasImage(image string) bool {
 	return n.Images[image]
+}
+
+// HasDigest says whether the node's kubelet reports, under any name, the digest that image ("…@sha256:…") carries.
+// The kubelet lists at most five names per image, so a digest that many repositories share can be listed without
+// the name just pulled (titan-ops features/ovc-function/design.md#runtimes).
+func (n Node) HasDigest(image string) bool {
+	at := strings.LastIndex(image, "@sha256:")
+	if at < 0 {
+		return false
+	}
+	digest := image[at:]
+	for name := range n.Images {
+		if strings.HasSuffix(name, digest) {
+			return true
+		}
+	}
+	return false
 }
 
 type nodeList struct {

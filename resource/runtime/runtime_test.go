@@ -393,3 +393,94 @@ func TestReconcile_NoRow_ReadsNoNode(t *testing.T) {
 		t.Fatalf("err %v, node reads %d", err, cluster.listCalls)
 	}
 }
+
+// truncatingKubelet: the node holds the image, but its kubelet lists only five names per image (the kubelet's
+// MaxNamesPerImageInNodeStatus), here five other repositories with the same digest, never the name pulled. With
+// digest set, the node holds only images of that other digest, under the same five names.
+type truncatingKubelet struct {
+	*fakeCluster
+	digest string
+}
+
+func (t *truncatingKubelet) ReadyNodes(ctx context.Context) ([]kube.Node, error) {
+	digest := image[strings.LastIndex(image, "@"):]
+	if t.digest != "" {
+		digest = t.digest
+	}
+	names := map[string]bool{}
+	for i := 1; i <= 5; i++ {
+		names[fmt.Sprintf("localhost:5100/fn/t/f%d%s", i, digest)] = true
+	}
+	return []kube.Node{{Name: "a", Images: names}}, nil
+}
+
+func TestSync_ANodeListingTheDigestOnlyUnderOtherNames_GetsItsPullPod_AndIsDoneOnceThePodPulledTheImage(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	truncated := &truncatingKubelet{fakeCluster: cluster}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := NewSync(cp.Client(), truncated, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err != nil || len(cluster.applied) != 1 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+		t.Fatalf("err %v, pods %d, requests %v: the pod pulls the image under its own name, the kubelet lists the digest under others",
+			err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestSync_ANodeListingTheDigestOnlyUnderOtherNames_WhosePullPodNeverPulls_IsNotDone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.refuses["a"] = true
+	truncated := &truncatingKubelet{fakeCluster: cluster}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	err := NewSync(cp.Client(), truncated, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cluster.applied) != maxPullRounds || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsNoNameWithItsDigest(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	late := &lateKubelet{fakeCluster: cluster, reportAfter: 1 << 30}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	err := NewSync(cp.Client(), late, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cluster.applied) != 1 || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsOnlyOtherDigests(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	others := &truncatingKubelet{fakeCluster: cluster, digest: "@sha256:" + strings.Repeat("dd", 32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	err := NewSync(cp.Client(), others, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cluster.applied) != 1 || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestReconcile_ARuntimeWhoseDigestTheKubeletListsOnlyUnderOtherNames_Exists(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cp.Respond(http.MethodGet, reconcilePath, http.StatusOK, `[{"id":"go","image":"`+image+`","currentExistence":"NotFound"}]`)
+	truncated := &truncatingKubelet{fakeCluster: newFakeCluster("a")}
+
+	if err := Reconcile(context.Background(), cp.Client(), truncated, clusterId, testsupport.DiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := cp.RequestsTo("PATCH /internal/function-runtimes/"); len(sent) != 1 || sent[0].Body != `{"exists":true}` {
+		t.Fatalf("sent %v", sent)
+	}
+}

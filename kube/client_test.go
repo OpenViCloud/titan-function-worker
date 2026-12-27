@@ -254,3 +254,12 @@ func TestRevision_ReadsTheMinScaleItKeeps_AndNoneWhenItNamesNone(t *testing.T) {
 		}
 	}
 }
+
+func TestNode_HasDigest_UnderAnyName_ButNotAnotherDigest_NorATag(t *testing.T) {
+	node := Node{Name: "a", Images: map[string]bool{"localhost:5100/fn/t/f1@sha256:aa": true, "localhost:5100/fn/t/f2:1": true}}
+
+	if !node.HasDigest("localhost:5100/fn/t/f9@sha256:aa") || node.HasDigest("localhost:5100/fn/t/f1@sha256:bb") ||
+		node.HasDigest("localhost:5100/fn/t/f2:1") || node.HasDigest("localhost:5100/fn/t/f2") {
+		t.Fatalf("images %+v", node.Images)
+	}
+}
