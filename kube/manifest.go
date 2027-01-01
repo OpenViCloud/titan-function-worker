@@ -452,8 +452,8 @@ func (p Pull) PodName(node string, round int) (string, error) {
 // Pod pulls the image onto one node: pinned to that node, run in kata-fc so the layers land on devmapper, where a
 // function image built on a runtime finds them and a function's revision starts from them. A runtime's pull runs the
 // image's own entrypoint, which does not matter (the go runtime has no program of its own, and an adapter without a
-// handler exits); a function's runs PullOnlyCommand. The image is on the node once the kubelet reports it, or reports
-// its digest under another name after the pod pulled it.
+// handler exits); a function's runs PullOnlyCommand. The image is on the node once the kubelet reports it, or, after
+// the pod pulled it, reports its digest or the one of the pod's imageID under any name.
 func (p Pull) Pod(node string, round int) (Object, error) {
 	if err := p.Check(); err != nil {
 		return nil, err

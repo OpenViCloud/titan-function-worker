@@ -138,12 +138,18 @@ func (c *Client) DeleteSecrets(ctx context.Context, namespace, labelSelector str
 	return err
 }
 
-// PodState is what the worker reads of one pod: whether it exists, its phase, and whether its container's image was
-// pulled (the kubelet set the container's imageID).
+// PodState is what the worker reads of one pod: whether it exists, its phase, and the imageID the kubelet set on its
+// container once the image was pulled ("" before). Images of one image id share it, so its digest can be another than
+// the one pulled (titan-ops features/ovc-function/design.md#runtimes).
 type PodState struct {
-	Exists      bool
-	Phase       string
-	ImagePulled bool
+	Exists  bool
+	Phase   string
+	ImageID string
+}
+
+// ImagePulled says whether the pod's image was pulled.
+func (s PodState) ImagePulled() bool {
+	return s.ImageID != ""
 }
 
 // Pod reads one pod; a pod that is not there is a PodState that does not exist, not an error.
@@ -166,7 +172,7 @@ func (c *Client) Pod(ctx context.Context, namespace, name string) (PodState, err
 	state := PodState{Exists: true, Phase: pod.Status.Phase}
 	for _, container := range pod.Status.ContainerStatuses {
 		if container.ImageID != "" {
-			state.ImagePulled = true
+			state.ImageID = container.ImageID
 		}
 	}
 	return state, nil

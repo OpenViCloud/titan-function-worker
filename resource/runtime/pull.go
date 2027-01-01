@@ -25,8 +25,8 @@ type PullCluster interface {
 const maxPullRounds = 3
 
 // PullOntoEveryNode puts pull.Image on every Ready node: one short kata-fc pod per node that lacks it, until each
-// node's kubelet reports the image, or the node's pod pulled it and the kubelet lists its digest under another name,
-// then this attempt's pods go. A runtime's sync and a function's deploy both pull this way
+// node's kubelet reports the image, or the node's pod pulled it and the kubelet lists its digest, or the one of the
+// pod's imageID, under any name; then this attempt's pods go. A runtime's sync and a function's deploy both pull this way
 // (titan-ops features/ovc-function/design.md#runtimes, titan-ops features/ovc-function/design.md#code-delivery).
 func PullOntoEveryNode(ctx context.Context, cluster PullCluster, pull kube.Pull, pollEvery time.Duration, logger *slog.Logger) error {
 	if err := pull.Check(); err != nil {
@@ -71,9 +71,10 @@ func PullOntoEveryNode(ctx context.Context, cluster PullCluster, pull kube.Pull,
 
 // pullOnto starts the node's next pull pod unless its last one may still bring the image: one still running, or one
 // that ended after pulling it (the kubelet reports the image a few seconds later). It says the node is done when this
-// attempt's pod pulled the image and the kubelet lists its digest under some name: the kubelet lists at most five
-// names per image, so the name just pulled may never show. A node seen for the first time in this lease starts at
-// round 1; one seen before goes on from its last pod.
+// attempt's pod pulled the image and the kubelet lists, under some name, its digest or the one of the pod's imageID:
+// the kubelet lists at most five names per image id, so the name just pulled may never show, nor its digest when the
+// node already has that image id under another. A node seen for the first time in this lease starts at round 1; one
+// seen before goes on from its last pod.
 func pullOnto(ctx context.Context, cluster PullCluster, pull kube.Pull, node kube.Node, rounds map[string]int, logger *slog.Logger) (bool, error) {
 	if round := rounds[node.Name]; round > 0 {
 		name, err := pull.PodName(node.Name, round)
@@ -84,10 +85,10 @@ func pullOnto(ctx context.Context, cluster PullCluster, pull kube.Pull, node kub
 		if err != nil {
 			return false, fmt.Errorf("read the pull pod on node %s: %w", node.Name, err)
 		}
-		if state.ImagePulled && node.HasDigest(pull.Image) {
+		if state.ImagePulled() && (node.HasDigest(pull.Image) || node.HasDigest(state.ImageID)) {
 			return true, nil
 		}
-		endedWithoutTheImage := !state.Exists || (state.Phase == "Failed" && !state.ImagePulled)
+		endedWithoutTheImage := !state.Exists || (state.Phase == "Failed" && !state.ImagePulled())
 		if !endedWithoutTheImage {
 			return false, nil
 		}

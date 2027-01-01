@@ -154,7 +154,7 @@ func TestReadyNodes_AreTheReadyOnes_WithEveryNameOfEveryImage(t *testing.T) {
 func TestPod_ReadsThePhaseAndWhetherTheImageWasPulled_AndAPodNotThereIsNoError(t *testing.T) {
 	pulled, requests := apiServer(t, http.StatusOK, `{"status":{"phase":"Failed","containerStatuses":[{"imageID":"ghcr.io/x/go@sha256:aa"}]}}`)
 	state, err := pulled.Pod(context.Background(), "titan-function-system", "p")
-	if err != nil || state != (PodState{Exists: true, Phase: "Failed", ImagePulled: true}) || (*requests)[0].path != "/api/v1/namespaces/titan-function-system/pods/p" {
+	if err != nil || state != (PodState{Exists: true, Phase: "Failed", ImageID: "ghcr.io/x/go@sha256:aa"}) || (*requests)[0].path != "/api/v1/namespaces/titan-function-system/pods/p" {
 		t.Fatalf("%+v %v %v", state, err, *requests)
 	}
 	pending, _ := apiServer(t, http.StatusOK, `{"status":{"phase":"Pending","containerStatuses":[{"imageID":""}]}}`)
