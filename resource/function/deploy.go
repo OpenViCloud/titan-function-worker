@@ -23,7 +23,7 @@ type Cluster interface {
 	CronJob(ctx context.Context, namespace, function string) (kube.CronJobState, error)
 	Revision(ctx context.Context, namespace, name string) (kube.RevisionState, error)
 	Delete(ctx context.Context, path string) error
-	DeleteSecrets(ctx context.Context, namespace, labelSelector string) error
+	Leftovers
 }
 
 // badCommandError: a command this worker cannot run as written, whatever the cluster does.
@@ -368,7 +368,10 @@ func (d *Deploy) waitReady(ctx context.Context, plan deployPlan) (kube.ServiceSt
 }
 
 // GiveUp ends the request Failed with the reason of its cause; a command without a function or request id reports
-// nothing. The revision, if Knative made one, stays: the Service keeps serving its latest ready revision.
+// nothing. The revision, if Knative made one, stays: the Service keeps serving its latest ready revision. The report names
+// the Service whether it is there or not: a run may have stopped after the version's Secret or after the Service, and the
+// control plane sends a delete, or a suspension, only for a function it has a name of. A command for another cluster names
+// none: this worker put nothing there.
 func (d *Deploy) GiveUp(ctx context.Context, leased command.Leased, cause error, logger *slog.Logger) error {
 	var payload deployPayload
 	if err := command.DecodePayload(leased, &payload); err != nil || payload.FunctionId == "" || payload.RequestId == "" {
@@ -379,7 +382,13 @@ func (d *Deploy) GiveUp(ctx context.Context, leased command.Leased, cause error,
 			logger.Warn("deleting the pull pods failed; they end at their deadline", "error", err)
 		}
 	}
-	return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, failed(reasonOf(cause, reasonNotDeployed), cause))
+	end := failed(reasonOf(cause, reasonNotDeployed), cause)
+	if leased.ClusterId == d.clusterId {
+		if name, err := kube.FunctionName(payload.FunctionId); err == nil {
+			end.ExternalId = name
+		}
+	}
+	return endRequest(ctx, d.cp, payload.FunctionId, payload.RequestId, end)
 }
 
 // reasonOf is the fixed reason of cause, or otherwise when no named cause is in its chain.

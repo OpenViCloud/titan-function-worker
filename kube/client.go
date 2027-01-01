@@ -93,6 +93,12 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
 }
 
+// isConflict says whether err is the API server's 409: the object is not as the request says it read it.
+func isConflict(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict
+}
+
 // Apply writes object by server-side apply: it is created when missing, and the fields the worker owns are set to what
 // object says. A repeat of the same object changes nothing.
 func (c *Client) Apply(ctx context.Context, object Object) error {
@@ -127,13 +133,6 @@ func (c *Client) Delete(ctx context.Context, path string) error {
 // DeletePods deletes every pod of namespace whose labels match labelSelector; none matching is not an error.
 func (c *Client) DeletePods(ctx context.Context, namespace, labelSelector string) error {
 	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/pods?" + url.Values{"labelSelector": {labelSelector}}.Encode()
-	_, err := c.send(ctx, http.MethodDelete, path, "", nil)
-	return err
-}
-
-// DeleteSecrets deletes every Secret of namespace whose labels match labelSelector; none matching is not an error.
-func (c *Client) DeleteSecrets(ctx context.Context, namespace, labelSelector string) error {
-	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/secrets?" + url.Values{"labelSelector": {labelSelector}}.Encode()
 	_, err := c.send(ctx, http.MethodDelete, path, "", nil)
 	return err
 }
@@ -191,6 +190,10 @@ func (c *Client) GetJSON(ctx context.Context, path string, target any) error {
 }
 
 func (c *Client) send(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
+	return c.sendAccepting(ctx, method, path, contentType, body, "application/json")
+}
+
+func (c *Client) sendAccepting(ctx context.Context, method, path, contentType string, body []byte, accept string) ([]byte, error) {
 	token, err := c.token()
 	if err != nil {
 		return nil, err
@@ -204,7 +207,7 @@ func (c *Client) send(ctx context.Context, method, path, contentType string, bod
 		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept", accept)
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}

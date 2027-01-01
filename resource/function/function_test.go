@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,10 @@ type fakeCluster struct {
 	applyErr        map[string]error  // by kind: the API server refuses that kind
 	deletes         []string
 	listCalls       int
+	others          []kube.FunctionObject // objects of functions beside the Services and CronJobs above
+	objectsErr      error
+	changedSince    string // the name of the object that changed since it was read
+	refuses         string // the name of the object whose delete the API server refuses
 }
 
 func newFakeCluster(names ...string) *fakeCluster {
@@ -163,9 +168,43 @@ func (c *fakeCluster) DeletePods(ctx context.Context, namespace, labelSelector s
 	return nil
 }
 
-func (c *fakeCluster) DeleteSecrets(ctx context.Context, namespace, labelSelector string) error {
-	c.deletes = append(c.deletes, "secrets "+namespace+" "+labelSelector)
-	return nil
+// FunctionObjects: the Services and CronJobs there are, a deleted Service for goneAfter more reads, and others, of which one
+// being deleted is gone at the next read.
+func (c *fakeCluster) FunctionObjects(ctx context.Context, id string) ([]kube.FunctionObject, error) {
+	if c.objectsErr != nil {
+		return nil, c.objectsErr
+	}
+	objects := []kube.FunctionObject{}
+	for key := range c.services {
+		ns, name, _ := strings.Cut(key, "/")
+		_, isDeleted := c.deleted[key]
+		if service, _ := c.KnativeService(ctx, ns, name); service.Exists {
+			objects = append(objects, kube.FunctionObject{Kind: "Service", Namespace: ns, Name: name, FunctionId: functionId, Deleting: isDeleted})
+		}
+	}
+	for key := range c.crons {
+		ns, name, _ := strings.Cut(key, "/")
+		objects = append(objects, kube.FunctionObject{Kind: "CronJob", Namespace: ns, Name: name + "-cron", FunctionId: functionId})
+	}
+	for _, object := range c.others {
+		if id == "" || object.FunctionId == id {
+			objects = append(objects, object)
+		}
+	}
+	c.others = slices.DeleteFunc(c.others, func(o kube.FunctionObject) bool { return o.Deleting })
+	return objects, nil
+}
+
+func (c *fakeCluster) DeleteFunctionObject(ctx context.Context, object kube.FunctionObject) (bool, error) {
+	if c.refuses == object.Name {
+		return false, &kube.HTTPError{StatusCode: 403}
+	}
+	if c.changedSince == object.Name {
+		return false, nil
+	}
+	c.deletes = append(c.deletes, "object "+object.Kind+" "+object.Name)
+	c.others = slices.DeleteFunc(c.others, func(o kube.FunctionObject) bool { return o == object })
+	return true, nil
 }
 
 func (c *fakeCluster) CronJob(ctx context.Context, namespace, function string) (kube.CronJobState, error) {
@@ -392,10 +431,11 @@ func TestDeploy_ARevisionKnativeSaysIsNotReady_FailsForGood_AndGiveUpSendsKnativ
 	if err := handler.GiveUp(context.Background(), given, err, testsupport.DiscardLogger()); err != nil {
 		t.Fatal(err)
 	}
+	function, _ := names(t, versionId)
 	var body RequestEnd
 	ends := cp.RequestsTo("PATCH " + requestPath)
 	if len(ends) != 1 || json.Unmarshal([]byte(ends[0].Body), &body) != nil || body.Outcome != "Failed" ||
-		body.Reason != reasonNotReady || !strings.Contains(body.Detail, "Container failed with: boom") || body.ExternalId != "" {
+		body.Reason != reasonNotReady || !strings.Contains(body.Detail, "Container failed with: boom") || body.ExternalId != function {
 		t.Fatalf("request ends %v", cp.Requests())
 	}
 }
@@ -455,7 +495,9 @@ func TestDeploy_GiveUp_EndsTheRequestFailed_WithTheReasonOfItsCause_AndRemovesTh
 			t.Fatalf("err %v, requests %v", err, cp.Requests())
 		}
 		owner := "pods " + kube.SystemNamespace + " titan/function-id=" + functionId + ",titan/version-id=" + versionId
-		if body.Outcome != "Failed" || body.Reason != reason || body.Detail != cause.Error() || strings.Join(cluster.deletes, "|") != owner {
+		// The Service is named though none is there: the Secret is applied first, and only a delete takes it off.
+		function, _ := names(t, versionId)
+		if body.Outcome != "Failed" || body.Reason != reason || body.Detail != cause.Error() || body.ExternalId != function || strings.Join(cluster.deletes, "|") != owner {
 			t.Errorf("%v: body %+v, deletes %v", cause, body, cluster.deletes)
 		}
 	}
@@ -483,7 +525,8 @@ func TestDeploy_GiveUp_OfACommandForAnotherCluster_TouchesNoPod(t *testing.T) {
 
 	err := deploy(cp, cluster).GiveUp(context.Background(), given, badCommand(errors.New("another cluster")), testsupport.DiscardLogger())
 
-	if err != nil || len(cluster.deletes) != 0 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+	if err != nil || len(cluster.deletes) != 0 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 ||
+		strings.Contains(cp.Requests()[0].Body, "externalId") {
 		t.Fatalf("err %v, deletes %v, requests %v", err, cluster.deletes, cp.Requests())
 	}
 }
@@ -494,10 +537,14 @@ func withService(cluster *fakeCluster) *fakeCluster {
 	return cluster
 }
 
-func TestDelete_DeletesTheServiceTheCronJobTheSecretsAndThePullPods_AndEndsDoneOnceTheServiceIsGone(t *testing.T) {
+func TestDelete_DeletesEveryObjectOfTheFunction_AndEndsDoneOnceNoneIsLeft(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := withService(newFakeCluster("a"))
 	cluster.goneAfter = 2
+	secret := kube.FunctionObject{Kind: "Secret", Namespace: namespace, Name: "its-secret", FunctionId: functionId}
+	anothers := kube.FunctionObject{Kind: "Secret", Namespace: namespace, Name: "anothers", FunctionId: olderId}
+	owned := kube.FunctionObject{Kind: "Revision", Namespace: namespace, Name: "going", FunctionId: functionId, Deleting: true}
+	cluster.others = []kube.FunctionObject{secret, anothers, owned}
 
 	err := NewDelete(cp.Client(), cluster, hostname.Parts{}, clusterId, time.Millisecond).Run(bounded(t), leased("function.delete", deletePayloadOf(), 1), testsupport.DiscardLogger())
 
@@ -506,7 +553,7 @@ func TestDelete_DeletesTheServiceTheCronJobTheSecretsAndThePullPods_AndEndsDoneO
 	}
 	function, _ := kube.FunctionName(functionId)
 	want := "delete " + kube.KnativeServicePath(namespace, function) + "|" + cronJobDelete(function) +
-		"|secrets " + namespace + " titan/function-id=" + functionId + "|pods " + kube.SystemNamespace + " titan/function-id=" + functionId
+		"|pods " + kube.SystemNamespace + " titan/function-id=" + functionId + "|object Secret its-secret"
 	if got := strings.Join(cluster.deletes, "|"); got != want {
 		t.Fatalf("deletes %s, want %s", got, want)
 	}
@@ -552,20 +599,25 @@ func TestDelete_ACommandItCannotRun_FailsForGood_AndTouchesNothing(t *testing.T)
 }
 
 // A delete is done when the cluster no longer has the function, whatever the last run met on the way.
-func TestDelete_GiveUp_EndsDoneWhenTheServiceIsGone_AndFailedWhenItIsStillThereOrCannotBeRead(t *testing.T) {
+func TestDelete_GiveUp_EndsDoneOnlyWhenNothingOfTheFunctionIsLeft(t *testing.T) {
 	cause := errors.New("the Knative Service is not gone yet")
+	with := func(kind string) *fakeCluster {
+		c := newFakeCluster("a")
+		c.others = []kube.FunctionObject{{Kind: kind, Namespace: namespace, Name: "left", FunctionId: functionId}}
+		return c
+	}
+	unreadable := func(err error) *fakeCluster { c := newFakeCluster("a"); c.objectsErr = err; return c }
 	for name, tc := range map[string]struct {
 		cluster *fakeCluster
 		want    RequestEnd
 	}{
-		"gone":        {newFakeCluster("a"), RequestEnd{Outcome: "Done"}},
-		"still there": {withService(newFakeCluster("a")), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
-		"cannot read": {func() *fakeCluster { c := newFakeCluster("a"); c.serviceErr = errors.New("503"); return c }(), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
-		"refused read": {func() *fakeCluster {
-			c := newFakeCluster("a")
-			c.serviceErr = &kube.HTTPError{StatusCode: 403}
-			return c
-		}(), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"gone":           {newFakeCluster("a"), RequestEnd{Outcome: "Done"}},
+		"still there":    {withService(newFakeCluster("a")), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"a CronJob left": {with("CronJob"), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"a Secret left":  {with("Secret"), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"a mapping left": {with("DomainMapping"), RequestEnd{Outcome: "Failed", Reason: reasonHostnamesNotDeleted, Detail: cause.Error()}},
+		"cannot read":    {unreadable(errors.New("503")), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
+		"refused read":   {unreadable(&kube.HTTPError{StatusCode: 403}), RequestEnd{Outcome: "Failed", Reason: reasonNotDeleted, Detail: cause.Error()}},
 	} {
 		cp := testsupport.NewControlPlane(t)
 
@@ -582,7 +634,7 @@ func TestDelete_GiveUp_EndsDoneWhenTheServiceIsGone_AndFailedWhenItIsStillThereO
 func TestDelete_GiveUp_OfACommandForAnotherCluster_EndsFailed_WithoutReadingTheCluster(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := newFakeCluster("a")
-	cluster.serviceErr = errors.New("must not be read")
+	cluster.objectsErr = errors.New("must not be read")
 	given := leased("function.delete", deletePayloadOf(), 1)
 	given.ClusterId = "fn-elsewhere"
 

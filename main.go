@@ -32,7 +32,7 @@ const (
 	runtimeSyncTimeout = 15 * time.Minute
 	// The same pull of the function image, then the wait for its revision: three rounds of 240 s alone pass 10 min.
 	functionDeployTimeout = 15 * time.Minute
-	// Deleting a Knative Service is one call; Knative removes its revisions in the background.
+	// A handful of deletes, then the wait for Knative and the garbage collector to remove what those objects own.
 	functionDeleteTimeout = 2 * time.Minute
 	// A suspend or a resume is two reads and up to three applies.
 	functionSuspensionTimeout = 2 * time.Minute
@@ -44,6 +44,8 @@ const (
 	// One count is one minute of each instance, and the minutes of the cron runs that ended, to the control plane's meter, so this is not a setting
 	// (titan-ops features/ovc-function/design.md#function-billing).
 	usageEvery = time.Minute
+	// What is left of a deleted function holds no request and no customer: a pass every ten minutes, and one at the start.
+	sweepEvery = 10 * time.Minute
 )
 
 // runner is one loop the process runs until it is told to stop.
@@ -74,6 +76,8 @@ func main() {
 	}
 	// The instance-minutes (instances alive, cron runs that ended), counted every minute for the meter; the same loop as the reconciler, a pass of its own.
 	running = append(running, reconcile.NewRunner(cp, loaded.clusterId, usageCounters(cluster), usageEvery, logger))
+	// What is left of the functions the control plane records as Deleted: the one pass that deletes without a command.
+	running = append(running, reconcile.NewRunner(cp, loaded.clusterId, sweepers(cluster), sweepEvery, logger))
 	// Its own interval: a run's Job goes 300 s after it ended at the latest (template 3 keeps five runs of each kind).
 	if loaded.logs != nil {
 		store := victorialogs.New(loaded.logs.url, loaded.logs.username, loaded.logs.password, &http.Client{Timeout: 30 * time.Second})
@@ -133,6 +137,15 @@ func runLoggers(cluster *kube.Client, store *victorialogs.Client) []reconcile.Ki
 	return []reconcile.Kind{
 		{Name: "function-runs", Reconcile: func(ctx context.Context, _ *controlplane.Client, _ string, logger *slog.Logger) error {
 			return function.LogRuns(ctx, cluster, store, logger)
+		}},
+	}
+}
+
+// sweepers: the one kind of the sweep's runner, which deletes what is left of deleted functions.
+func sweepers(cluster *kube.Client) []reconcile.Kind {
+	return []reconcile.Kind{
+		{Name: "function-leftovers", Reconcile: func(ctx context.Context, cp *controlplane.Client, clusterId string, logger *slog.Logger) error {
+			return function.Sweep(ctx, cp, cluster, clusterId, logger)
 		}},
 	}
 }
