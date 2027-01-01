@@ -404,7 +404,7 @@ func TestReconcile_NoRow_ReadsNoNode(t *testing.T) {
 
 // truncatingKubelet: the node holds the image, but its kubelet lists only five names per image (the kubelet's
 // MaxNamesPerImageInNodeStatus), here five other repositories with the same digest, never the name pulled. With
-// digest set, the node holds only images of that other digest, under the same five names.
+// digest set, the kubelet lists only names of that other digest.
 type truncatingKubelet struct {
 	*fakeCluster
 	digest string
@@ -466,7 +466,7 @@ func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsNoNameW
 	}
 }
 
-func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsOnlyOtherDigests(t *testing.T) {
+func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsOnlyDigestsOfOtherImages(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := newFakeCluster("a")
 	others := &truncatingKubelet{fakeCluster: cluster, digest: "@sha256:" + strings.Repeat("dd", 32)}
@@ -481,7 +481,7 @@ func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsOnlyOth
 }
 
 // Two manifests of one image config (the same code compressed to other bytes) are one image to containerd: the pod's
-// imageID and the five names the kubelet lists can all carry the digest that was on the node first.
+// imageID and the five names the kubelet lists can all carry another digest than the one pulled.
 func TestSync_AnImageWhoseImageIdIsOnTheNodeUnderAnotherDigest_IsDoneOnceThePodPulledIt(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := newFakeCluster("a")
@@ -496,6 +496,21 @@ func TestSync_AnImageWhoseImageIdIsOnTheNodeUnderAnotherDigest_IsDoneOnceThePodP
 	if err != nil || len(cluster.applied) != 1 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
 		t.Fatalf("err %v, pods %d, requests %v: the pod pulled the image, the node lists its image id under the older digest",
 			err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestSync_AnImageTheKubeletListsUnderItsOwnDigest_WhosePodNamesAnotherDigest_IsDone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.imageID = "localhost:5100/fn/t/f1@sha256:" + strings.Repeat("dd", 32)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := NewSync(cp.Client(), &truncatingKubelet{fakeCluster: cluster}, clusterId, time.Millisecond).
+		Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err != nil || len(cluster.applied) != 1 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
 	}
 }
 

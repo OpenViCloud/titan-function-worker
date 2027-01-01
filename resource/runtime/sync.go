@@ -31,8 +31,9 @@ type syncPayload struct {
 
 // Sync pulls the runtime image onto every Ready node: one short kata-fc pod per node that lacks it, until each node's
 // kubelet reports the image (or, once the node's pod pulled it, its digest or the one of the pod's imageID under any
-// name), then the pods go and the request ends Done. No pod stays to hold the image: a node whose kubelet later removes it shows NotFound to the
-// reconciler, and an admin syncs again (titan-ops features/ovc-function/design.md#runtimes).
+// name), then the pods go and the request ends Done. No pod stays to hold the image: a node whose kubelet later
+// removes it shows NotFound to the reconciler, and an admin syncs again
+// (titan-ops features/ovc-function/design.md#runtimes).
 type Sync struct {
 	cp        *controlplane.Client
 	cluster   PullCluster

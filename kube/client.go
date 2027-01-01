@@ -147,7 +147,7 @@ type PodState struct {
 	ImageID string
 }
 
-// ImagePulled says whether the pod's image is on its node.
+// ImagePulled says whether the pod's image was pulled.
 func (s PodState) ImagePulled() bool {
 	return s.ImageID != ""
 }

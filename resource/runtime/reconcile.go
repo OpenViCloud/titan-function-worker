@@ -51,6 +51,8 @@ func Reconcile(ctx context.Context, cp *controlplane.Client, cluster PullCluster
 
 // onEveryNode counts the digest under any name: the kubelet lists at most five names per image, so a runtime whose
 // digest other images share may never show under its own (titan-ops features/ovc-function/design.md#runtimes).
+// It has no pod to read an imageID from: a runtime the nodes list only under another digest of its image id counts as
+// not there, though its sync ended Done.
 func onEveryNode(nodes []kube.Node, image string) bool {
 	for _, node := range nodes {
 		if !node.HasDigest(image) {
