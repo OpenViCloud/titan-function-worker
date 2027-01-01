@@ -116,12 +116,13 @@ func (c *fakeCluster) ApplyAs(ctx context.Context, object kube.Object, manager s
 		c.crons[key] = cron
 	case "Pod":
 		node := spec["nodeName"].(string)
+		image := spec["containers"].([]any)[0].(map[string]any)["image"].(string)
 		for _, n := range c.nodes {
 			if n.Name == node {
-				n.Images[spec["containers"].([]any)[0].(map[string]any)["image"].(string)] = true
+				n.Images[image] = true
 			}
 		}
-		c.pods[metadata["name"].(string)] = kube.PodState{Exists: true, Phase: "Failed", ImagePulled: true}
+		c.pods[metadata["name"].(string)] = kube.PodState{Exists: true, Phase: "Failed", ImageID: image}
 	case "Service":
 		key := metadata["namespace"].(string) + "/" + metadata["name"].(string)
 		revision := spec["template"].(map[string]any)["metadata"].(map[string]any)["name"].(string)

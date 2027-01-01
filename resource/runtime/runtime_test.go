@@ -28,6 +28,7 @@ type fakeCluster struct {
 	nodes     []kube.Node
 	refuses   map[string]bool          // a node whose pull pod fails without the image
 	stuck     map[string]kube.PodState // a node whose pull pod stays in this state and pulls nothing
+	imageID   string                   // the imageID of a pod that pulled; the image itself when empty
 	podErr    error
 	pods      map[string]kube.PodState // by name
 	applied   []kube.Object
@@ -68,7 +69,14 @@ func (c *fakeCluster) Apply(ctx context.Context, object kube.Object) error {
 			n.Images[image] = true
 		}
 	}
-	c.pods[name] = kube.PodState{Exists: true, Phase: "Failed", ImagePulled: !c.refuses[node]}
+	state := kube.PodState{Exists: true, Phase: "Failed"}
+	if !c.refuses[node] {
+		state.ImageID = image
+		if c.imageID != "" {
+			state.ImageID = c.imageID
+		}
+	}
+	c.pods[name] = state
 	return nil
 }
 
@@ -461,6 +469,40 @@ func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsNoNameW
 func TestSync_APullPodThatPulledTheImage_IsNotEnough_WhileTheKubeletListsOnlyOtherDigests(t *testing.T) {
 	cp := testsupport.NewControlPlane(t)
 	cluster := newFakeCluster("a")
+	others := &truncatingKubelet{fakeCluster: cluster, digest: "@sha256:" + strings.Repeat("dd", 32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	err := NewSync(cp.Client(), others, clusterId, time.Millisecond).Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err == nil || !command.IsRetryable(err) || len(cluster.applied) != 1 || len(cp.Requests()) != 0 {
+		t.Fatalf("err %v, pods %d, requests %v", err, len(cluster.applied), cp.Requests())
+	}
+}
+
+// Two manifests of one image config (the same code compressed to other bytes) are one image to containerd: the pod's
+// imageID and the five names the kubelet lists can all carry the digest that was on the node first.
+func TestSync_AnImageWhoseImageIdIsOnTheNodeUnderAnotherDigest_IsDoneOnceThePodPulledIt(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	older := "@sha256:" + strings.Repeat("dd", 32)
+	cluster.imageID = "localhost:5100/fn/t/f1" + older
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := NewSync(cp.Client(), &truncatingKubelet{fakeCluster: cluster, digest: older}, clusterId, time.Millisecond).
+		Run(ctx, leasedSync(goodPayload(), 1), testsupport.DiscardLogger())
+
+	if err != nil || len(cluster.applied) != 1 || len(cp.RequestsTo("PATCH "+requestPath)) != 1 {
+		t.Fatalf("err %v, pods %d, requests %v: the pod pulled the image, the node lists its image id under the older digest",
+			err, len(cluster.applied), cp.Requests())
+	}
+}
+
+func TestSync_AnImageIdTheKubeletListsUnderNoDigestOfThePod_IsNotDone(t *testing.T) {
+	cp := testsupport.NewControlPlane(t)
+	cluster := newFakeCluster("a")
+	cluster.imageID = "localhost:5100/fn/t/f1@sha256:" + strings.Repeat("ee", 32)
 	others := &truncatingKubelet{fakeCluster: cluster, digest: "@sha256:" + strings.Repeat("dd", 32)}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
