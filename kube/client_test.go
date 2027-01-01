@@ -178,20 +178,6 @@ func TestInCluster_OutsideACluster_SaysWhy(t *testing.T) {
 	}
 }
 
-func TestDeleteSecrets_DeletesTheCollectionOfTheLabel(t *testing.T) {
-	client, requests := apiServer(t, http.StatusOK, `{}`)
-
-	if err := client.DeleteSecrets(context.Background(), "t-1", "titan/function-id=f1"); err != nil {
-		t.Fatal(err)
-	}
-
-	request := (*requests)[0]
-	if request.method != http.MethodDelete || request.path != "/api/v1/namespaces/t-1/secrets" ||
-		request.query != "labelSelector=titan%2Ffunction-id%3Df1" {
-		t.Fatalf("request %+v", request)
-	}
-}
-
 func TestKnativeService_ReadsItsTemplateAndLatestRevisions_AndOneNotThereIsNoError(t *testing.T) {
 	found, requests := apiServer(t, http.StatusOK, `{"spec":{"template":{"metadata":{"name":"fn-c"}}},"status":{"latestReadyRevisionName":"fn-a","latestCreatedRevisionName":"fn-b"}}`)
 	state, err := found.KnativeService(context.Background(), "t-1", "fn1")

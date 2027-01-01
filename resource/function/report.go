@@ -1,6 +1,7 @@
 // Package function runs function.deploy — a version of a function made the one its Knative Service serves —,
-// function.delete, function.suspend and function.resume, the cluster's function reconciler, and the line in a function's
-// log of each cron run stopped at its timeout (titan-ops features/ovc-function/design.md#function-lifecycle).
+// function.delete, function.suspend and function.resume, the cluster's function reconciler, the line in a function's
+// log of each cron run stopped at its timeout, the count of the instance-minutes, and the sweep of what deleted functions
+// left (titan-ops features/ovc-function/design.md#function-lifecycle).
 package function
 
 import (
@@ -23,8 +24,9 @@ const (
 )
 
 // RequestEnd is the body of PATCH /internal/functions/{functionId}/requests/{requestId}: the report that ends the
-// request a command carries (titan-ops architecture/resource-lifecycle.md#callback-routes). A deploy's Done carries the
-// function's Knative Service name as externalId; a delete's, a suspend's and a resume's Done carry none.
+// request a command carries (titan-ops architecture/resource-lifecycle.md#callback-routes). A deploy's Done and Failed
+// carry the function's Knative Service name as externalId, but for a command of another cluster; a
+// delete's, a suspend's and a resume's Done carry none.
 type RequestEnd struct {
 	Outcome    string `json:"outcome"`
 	ExternalId string `json:"externalId,omitempty"`
