@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,11 +13,13 @@ import (
 )
 
 type config struct {
-	cpBaseUrl         string
-	cpInternalToken   string
-	clusterId         string
-	healthAddr        string
-	pollInterval      time.Duration
+	cpBaseUrl       string
+	cpInternalToken string
+	clusterId       string
+	healthAddr      string
+	pollInterval    time.Duration
+	// How many commands run at once (titan-ops features/provider/design.md#tenant-lane says which may).
+	commandSlots      int
 	reconcileInterval time.Duration
 	runsInterval      time.Duration
 	network           kube.ClusterNetwork
@@ -53,6 +56,9 @@ func loadConfig(lookup func(string) string) (config, error) {
 	}
 	var err error
 	if loaded.pollInterval, err = durationOr(lookup, "POLL_INTERVAL", 2*time.Second); err != nil {
+		return config{}, err
+	}
+	if loaded.commandSlots, err = positiveIntOr(lookup, "COMMAND_SLOTS", 4); err != nil {
 		return config{}, err
 	}
 	if loaded.reconcileInterval, err = durationOr(lookup, "RECONCILE_INTERVAL", 2*time.Minute); err != nil {
@@ -139,6 +145,21 @@ func durationOr(lookup func(string) string, key string, fallback time.Duration) 
 		return fallback, nil
 	}
 	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %s", key, raw)
+	}
+	return parsed, nil
+}
+
+func positiveIntOr(lookup func(string) string, key string, fallback int) (int, error) {
+	raw := lookup(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(raw)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", key, err)
 	}

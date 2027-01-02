@@ -80,7 +80,8 @@ pod's own ServiceAccount (`KUBERNETES_SERVICE_HOST`, the mounted token and CA).
 | `CP_INTERNAL_TOKEN` | required | Sent as `X-Internal-Token` |
 | `FUNCTION_CLUSTER_ID` | required | The id of this cluster among the control plane's function clusters; a command for another cluster fails for good |
 | `HEALTH_ADDR` | `:8080` | `/healthz` answers `ok` |
-| `POLL_INTERVAL` | `2s` | How often an idle worker asks for a command |
+| `POLL_INTERVAL` | `2s` | How often each idle command slot asks for a command |
+| `COMMAND_SLOTS` | `4` | How many commands run at once; the control plane gives one tenant's function commands one at a time (titan-ops features/provider/design.md#tenant-lane) |
 | `RECONCILE_INTERVAL` | `2m` | How often the reconciler reads the cluster |
 | `VICTORIALOGS_URL`, `VICTORIALOGS_USERNAME`, `VICTORIALOGS_PASSWORD` | none | The function cluster's VictoriaLogs and its Basic Auth: all three, or none (no run's stop is written) |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | none | The Cloudflare zone of the function domain and a token that edits its custom hostnames: both, or neither (a hostname is then only claimed and mapped on the cluster) |
