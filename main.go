@@ -71,7 +71,7 @@ func main() {
 
 	cp := controlplane.New(loaded.cpBaseUrl, loaded.cpInternalToken)
 	running := []runner{
-		command.NewLoop(cp, routes(cp, cluster, loaded), loaded.pollInterval, logger),
+		commandLoop(cp, cluster, loaded, logger),
 		reconcile.NewRunner(cp, loaded.clusterId, reconcilers(cluster, hostnameParts(cluster, loaded)), loaded.reconcileInterval, logger),
 	}
 	// The instance-minutes (instances alive, cron runs that ended), counted every minute for the meter; the same loop as the reconciler, a pass of its own.
@@ -97,7 +97,7 @@ func main() {
 		}
 	}()
 	logger.Info("function-worker started", "controlPlane", loaded.cpBaseUrl, "clusterId", loaded.clusterId,
-		"pollInterval", loaded.pollInterval, "reconcileInterval", loaded.reconcileInterval, "logsRuns", loaded.logs != nil,
+		"pollInterval", loaded.pollInterval, "commandSlots", loaded.commandSlots, "reconcileInterval", loaded.reconcileInterval, "logsRuns", loaded.logs != nil,
 		"cloudflare", loaded.cloudflare != nil)
 
 	<-ctx.Done()
@@ -106,6 +106,11 @@ func main() {
 	defer cancel()
 	_ = health.Shutdown(shutdownCtx)
 	stopped.Wait()
+}
+
+// commandLoop runs every kind on a pool of command slots.
+func commandLoop(cp *controlplane.Client, cluster *kube.Client, loaded config, logger *slog.Logger) runner {
+	return command.NewPool(cp, routes(cp, cluster, loaded), loaded.pollInterval, loaded.commandSlots, logger)
 }
 
 // routes: every kind this worker runs, each with the longest it may take. A nil client or cluster builds the table for

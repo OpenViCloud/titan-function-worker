@@ -44,7 +44,7 @@ jobs:
       - name: Build
         run: go build ./...
       - name: Test
-        run: go test ./... -count=1
+        run: go test ./... -race -count=1
 
   image:
     name: Image

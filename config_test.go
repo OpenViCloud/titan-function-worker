@@ -228,3 +228,20 @@ func TestHostnameParts_HaveCloudflareOnlyWhenItIsConfigured(t *testing.T) {
 		t.Errorf("with Cloudflare: %+v", parts)
 	}
 }
+
+func TestLoadConfig_ReadsTheCommandSlots(t *testing.T) {
+	for raw, want := range map[string]int{"": 4, "1": 1, "7": 7} {
+		values := required()
+		values["COMMAND_SLOTS"] = raw
+		if loaded, err := loadConfig(lookupFrom(values)); err != nil || loaded.commandSlots != want {
+			t.Errorf("COMMAND_SLOTS=%q: err %v, slots %d, want %d", raw, err, loaded.commandSlots, want)
+		}
+	}
+	for _, raw := range []string{"0", "-1", "four"} {
+		values := required()
+		values["COMMAND_SLOTS"] = raw
+		if _, err := loadConfig(lookupFrom(values)); err == nil || !strings.Contains(err.Error(), "COMMAND_SLOTS") {
+			t.Errorf("COMMAND_SLOTS=%q: err %v", raw, err)
+		}
+	}
+}

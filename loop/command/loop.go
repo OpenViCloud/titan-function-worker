@@ -23,7 +23,7 @@ const (
 	giveUpTimeout    = 2 * time.Minute
 )
 
-var errLeaseLost = errors.New("the lease was taken by another worker")
+var errLeaseLost = errors.New("this lease no longer holds the command")
 
 // errLastLeaseRanOut is the cause handed to GiveUp when the command arrives past its last attempt.
 var errLastLeaseRanOut = errors.New("the last lease ran out without a report")
@@ -187,7 +187,7 @@ func (l *Loop) giveUpAndFail(ctx context.Context, workCtx context.Context, logge
 	l.reportFailure(ctx, logger, leaseId, cause, false)
 }
 
-// mustStopReporting: a lost lease belongs to another worker now, and a shutdown leaves the lease to run out.
+// mustStopReporting: a lost lease no longer holds the command, and a shutdown leaves the lease to run out.
 func (l *Loop) mustStopReporting(ctx context.Context, workCtx context.Context, logger *slog.Logger) bool {
 	if ctx.Err() != nil {
 		logger.Info("shutting down mid-command; the lease will run out")
